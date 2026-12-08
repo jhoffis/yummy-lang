@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "source": "examples/idea.yum",
+  "target": "zig",
+  "prelude_hash": "2292c56bb599b768",
+  "fns": [
+    {
+      "name": "test_print",
+      "hash": "818e5ce5f1363e77",
+      "gen_hash": "0d3597ea214f9bb7",
+      "canon": "fn test_print(text: str) -> bool {\n    explicit {\n        // this is forced to be like this, the ai cannot not change it at a wim\n        text = \"asdf\";   \n    }\n    | print text\n    < true\n}\n",
+      "gen_canon": "fn test_print(text: str) -> bool {\n    explicit {\n        // this is forced to be like this, the ai cannot not change it at a wim\n        text = \"asdf\";   \n    }\n    | print text\n    < true\n}\n",
+      "gen_ctx": "9204a30ba025f632"
+    },
+    {
+      "name": "open_window",
+      "hash": "671bce3506a4aed2",
+      "gen_hash": "3f645d95b8d5ce06",
+      "canon": "fn open_window() {\n    | open glfw window\n    | set window to fullscreen\n    <\n}\n",
+      "gen_canon": "fn open_window() {\n    | open glfw window\n    | set window to fullscreen\n    <\n}\n",
+      "gen_ctx": "9204a30ba025f632"
+    },
+    {
+      "name": "game",
+      "hash": "c4c8ae7f0df235c2",
+      "gen_hash": "ecfd21a3484a772c",
+      "canon": "fn game() {\n    ~ style: 3D but like Diablo\n    | make player\n    | make terrain\n    | make enemies\n    | endless game loop {\n        | fight enemies\n        | get xp\n    }\n    | when you die restart loop\n}\n",
+      "gen_canon": "fn game() {\n    ~ style: 3D but like Diablo\n    | make player\n    | make terrain\n    | make enemies\n    | endless game loop {\n        | fight enemies\n        | get xp\n    }\n    | when you die restart loop\n}\n",
+      "gen_ctx": "9204a30ba025f632"
+    },
+    {
+      "name": "main",
+      "hash": "eff1f477ded942fc",
+      "gen_hash": "2ab7f3c73373fa45",
+      "canon": "fn main() {\n    open_window()\n    _ = test_print(\"heisann\")\n    game()\n    | close game if clicking X\n    <\n}\n",
+      "gen_canon": "fn main() {\n    open_window()\n    _ = test_print(\"heisann\")\n    game()\n    | close game if clicking X\n    <\n}\n",
+      "gen_ctx": "c658b3f37987f163"
+    }
+  ]
+}

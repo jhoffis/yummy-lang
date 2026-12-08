@@ -1,0 +1,22 @@
+// Imports may form cycles: every file is loaded once.
+import "../mathx.yum"
+
+struct Rect { w: int, h: int }
+
+union Shape {
+    rect: Rect
+    circle: float          | the radius
+}
+
+const PI: float = 3.14159
+
+fn area(s: Shape) -> float {
+    match s {
+        rect(r) {
+            < float(clamp(r.w * r.h, 0, MAX_AREA))
+        }
+        circle(radius) {
+            < PI * radius * radius
+        }
+    }
+}

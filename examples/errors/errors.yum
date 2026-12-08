@@ -1,0 +1,44 @@
+// This program is wrong on purpose. Run `yumc check` here to see Yum's
+// compile errors: strict types, unused values, logic and contradictions.
+// Nothing is sent to the AI: every one of these is found for free.
+
+~ style: 3D
+
+enum Light { red, yellow, green }
+
+struct Car {
+    speed: float
+    light: Light
+}
+
+fn describe(l: Light) -> str {
+    match l {                          // E023: `green` isn't handled
+        red {
+            < "stop"
+        }
+        yellow {
+            < "careful"
+        }
+    }
+}
+
+fn faster(c: Car, amount: int) -> Car {
+    var out = c
+    out.speed += amount                // E014: int and float don't mix; use float(amount)
+    < out
+}
+
+fn main() {
+    | draw a 2D map                    // E018: contradicts `~ style: 3D`
+    car = Car{ speed: 1.0, colour: Light.red }   // E021: no field `colour`, and `light` is missing
+    var unused = 3                     // E027: a var that never changes
+    describe(car.light)                // E012: the returned str is ignored
+    car = faster(car, 2)               // E007: `car` can't be changed; it isn't a var
+    if car.speed > 10.0 and car.speed < 5.0 {   // E019: can never be true
+        print("impossible")
+    }
+    for i in 0..3 {                    // E013: `i` is never used
+        print("again")
+    }
+    <
+}

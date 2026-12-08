@@ -1,0 +1,84 @@
+// while and for loops, break and continue, and lists. All code, no prose:
+// compiled without the AI.
+
+// FizzBuzz with a while loop and %.
+fn fizzbuzz(limit: int) {
+    var n = 1
+    while n <= limit {
+        if n % 15 == 0 {
+            print("FizzBuzz")
+        } else if n % 3 == 0 {
+            print("Fizz")
+        } else if n % 5 == 0 {
+            print("Buzz")
+        } else {
+            print(n)
+        }
+        n += 1
+    }
+    <
+}
+
+// Primes below `limit`: a for loop over a range, a nested loop, and break.
+fn primes(limit: int) -> [int] {
+    var found: [int] = []
+    for candidate in 2..limit {
+        var prime = true
+        for d in 2..candidate {
+            if d * d > candidate {
+                break
+            }
+            if candidate % d == 0 {
+                prime = false
+                break
+            }
+        }
+        if prime {
+            append(found, candidate)
+        }
+    }
+    < found
+}
+
+// for over a list, skipping some items with continue.
+fn sum_odd(nums: [int]) -> int {
+    var total = 0
+    for n in nums {
+        if n % 2 == 0 {
+            continue
+        }
+        total += n
+    }
+    < total
+}
+
+// while true runs until break.
+fn countdown(from: int) -> int {
+    var k = from
+    var ticks = 0
+    while true {
+        k -= 3
+        ticks += 1
+        if k < 0 {
+            break
+        }
+    }
+    < ticks
+}
+
+fn main() {
+    fizzbuzz(15)
+
+    ps = primes(30)
+    print("primes below 30:", len(ps), "of them, the last is", ps[len(ps) - 1])
+
+    var nums: [int] = [3, 8, 1, 9, 4]
+    append(nums, 7)
+    for i in 0..len(nums) {
+        nums[i] = nums[i] * 10
+    }
+    print("sum of odd primes below 30:", sum_odd(ps))
+    print("nums[0] after scaling:", nums[0])
+    print("countdown from 10 takes", countdown(10), "ticks")
+    <
+}

@@ -1,0 +1,3 @@
+# loops example (see ../README.md)
+target = zig
+main   = loops.yum

@@ -1,0 +1,35 @@
+
+fn test_print(text: str) -> bool {
+    explicit {
+        // this is forced to be like this, the ai cannot not change it at a wim
+        text = "asdf";   
+    }
+    | print text
+    < true
+}
+
+fn open_window() {
+    | open glfw window;
+    | set window to fullscreen;
+    <
+}
+
+fn game() {
+    ~ style: 3D but like Diablo // ~ means attributed code
+    | make player
+    | make terrain
+    | make enemies
+    | endless game loop {
+        | fight enemies
+        | get xp
+    }
+    | when you die restart loop
+}
+
+fn main() {
+    open_window();
+    _ = test_print("heisann");
+    game();
+    | close game if clicking X
+    <
+}

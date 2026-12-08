@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "source": "laws.yum",
+  "target": "zig",
+  "prelude_hash": "3779de35844522cd",
+  "fns": [
+    {
+      "name": "clamp",
+      "hash": "d002b92b714b5661",
+      "gen_hash": "6253bc92fea5b4d3",
+      "canon": "fn clamp(x: int, lo: int, hi: int) -> int {\n    law clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\n    law lo <= x and x <= hi => clamp(x, lo, hi) == x\n    if x < lo {\n        < lo\n    }\n    if x > hi {\n        < hi\n    }\n    < x\n}\n",
+      "gen_canon": "fn clamp(x: int, lo: int, hi: int) -> int {\n    law clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\n    law lo <= x and x <= hi => clamp(x, lo, hi) == x\n    if x < lo {\n        < lo\n    }\n    if x > hi {\n        < hi\n    }\n    < x\n}\n",
+      "gen_ctx": "0041cf41ed575490"
+    },
+    {
+      "name": "max",
+      "hash": "423ad624fab69456",
+      "gen_hash": "a877c5650d103539",
+      "canon": "fn max(a: int, b: int) -> int {\n    law max(a, b) == max(b, a)\n    law max(a, b) >= a and max(a, b) >= b\n    if a > b {\n        < a\n    }\n    < b\n}\n",
+      "gen_canon": "fn max(a: int, b: int) -> int {\n    law max(a, b) == max(b, a)\n    law max(a, b) >= a and max(a, b) >= b\n    if a > b {\n        < a\n    }\n    < b\n}\n",
+      "gen_ctx": "b3bf120c22d4ce61"
+    },
+    {
+      "name": "is_even",
+      "hash": "aeb474fca63e977f",
+      "gen_hash": "b0605a64fd3c0fbe",
+      "canon": "fn is_even(n: int) -> bool {\n    law is_even(n) == is_even(n + 2)\n    law is_even(n * 2)\n    law not is_even(n * 2 + 1)\n    < n % 2 == 0\n}\n",
+      "gen_canon": "fn is_even(n: int) -> bool {\n    law is_even(n) == is_even(n + 2)\n    law is_even(n * 2)\n    law not is_even(n * 2 + 1)\n    < n % 2 == 0\n}\n",
+      "gen_ctx": "221ca6192e319f90"
+    },
+    {
+      "name": "average",
+      "hash": "534314cf257eeaff",
+      "gen_hash": "a5810e9e257e9c9a",
+      "canon": "fn average(a: float, b: float) -> float {\n    law average(a, a) == a\n    law a <= b => average(a, b) >= a and average(a, b) <= b\n    < (a + b) / 2.0\n}\n",
+      "gen_canon": "fn average(a: float, b: float) -> float {\n    law average(a, a) == a\n    law a <= b => average(a, b) >= a and average(a, b) <= b\n    < (a + b) / 2.0\n}\n",
+      "gen_ctx": "229b9e887844445b"
+    },
+    {
+      "name": "main",
+      "hash": "1b8e31306e5fa9dc",
+      "gen_hash": "5ce615c6cfd70aec",
+      "canon": "fn main() {\n    print(\"clamp(15, 0, 10) =\", clamp(15, 0, 10))\n    print(\"max(3, 7) =\", max(3, 7))\n    print(\"is_even(42) =\", is_even(42))\n    print(\"average(1.5, 2.5) =\", average(1.5, 2.5))\n    <\n}\n",
+      "gen_canon": "fn main() {\n    print(\"clamp(15, 0, 10) =\", clamp(15, 0, 10))\n    print(\"max(3, 7) =\", max(3, 7))\n    print(\"is_even(42) =\", is_even(42))\n    print(\"average(1.5, 2.5) =\", average(1.5, 2.5))\n    <\n}\n",
+      "gen_ctx": "bf773d719f6cbd54"
+    }
+  ]
+}

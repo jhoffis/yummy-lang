@@ -1,0 +1,16 @@
+// The smallest useful Yum program. It has no `|` lines, so yumc compiles all
+// of it by itself: no AI call, no cost.
+
+const NAME: str = "Yum"
+
+fn greet(who: str, times: int) {
+    for i in 0..times {
+        print("Hello,", who, "#", i + 1)
+    }
+    <
+}
+
+fn main() {
+    greet(NAME, 3)
+    <
+}

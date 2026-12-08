@@ -1,0 +1,14 @@
+// A program in three files. `import` makes everything in another file
+// usable here: functions, types, consts and globals all share one namespace.
+
+import "lib/shapes.yum"   // a path, relative to this file
+import mathx              // short for "mathx.yum" next to this file
+
+fn main() {
+    shapes: [Shape] = [Shape.rect(Rect{ w: 3, h: 4 }), Shape.circle(2.0), Shape.rect(Rect{ w: 50, h: 50 })]
+    for s in shapes {
+        print("area:", area(s))
+    }
+    print("clamp(15, 0, 10) =", clamp(15, 0, 10))
+    <
+}

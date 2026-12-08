@@ -1,0 +1,60 @@
+// Example: compile-time execution, and laws about buffers.
+#include "mathx.h"
+
+// A compile-time loop. $(...) splices a value in place, even inside a name:
+// the loop variable as written, or any expression computed while compiling.
+each k in 1..3 {
+    law shift_by_$(k)_is_times_$(1 << k) {
+        for a: u8;
+        (u8)(a << k) == (u8)(a * $(1 << k));
+    }
+}
+
+// The same law for three types.
+each T in u8, u16, u32 {
+    law $(T)_add_commutes {
+        for a, b: T;
+        (T)(a + b) == (T)(b + a);
+    }
+}
+
+// Compile-time decisions. They can use sizeof, constants, and call the
+// project's own C code: clamp() here is the real function from src/.
+when (sizeof(int) >= 4 && clamp(7, 0, 5) == 5) {
+    law int_holds_a_million {
+        for a in 999999..1000001;
+        (int)a == a;
+    }
+}
+
+// Compile-time code that writes laws: whatever it prints is compiled.
+run {
+    for (int bytes = 1; bytes <= 2; bytes++) {
+        printf("law clamp_to_%d_byte%s {\n", bytes, bytes > 1 ? "s" : "");
+        printf("    for x: int;\n");
+        printf("    clamp(x, 0, %d) <= %d;\n", (1 << (8 * bytes)) - 1, (1 << (8 * bytes)) - 1);
+        printf("}\n");
+    }
+}
+
+// Buffers and pointers: quantify over an array, then point into it.
+static inline unsigned sum_bytes(const u8 *p, int n) {
+    unsigned s = 0;
+    for (int i = 0; i < n; i++) s += p[i];
+    return s;
+}
+
+law sum_fits {
+    for buf: u8[16];
+    for n in 0..16;
+    sum_bytes(buf, (int)n) <= 255u * 16;
+}
+
+// Every u16 stored anywhere in a buffer reads back the same.
+law u16le_roundtrip_in_buffer {
+    for buf: u8[8];
+    for at in 0..6;
+    for v: u16;
+    put_u16le(buf + at, v);
+    get_u16le(buf + at) == v;
+}

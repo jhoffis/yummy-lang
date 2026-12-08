@@ -1,0 +1,38 @@
+// Example: import, order independence, your own sugar, lemma in a law.
+// Nothing here is declared before it is used: the macros, the lemma and
+// the helper function all come further down, and range_t is in another file.
+#include "mathx.h"
+import "types/range_t.law";
+
+semilattice(range_t, range_hull, range_eq);
+
+// Law using a lemma: clamping into a range lands inside any hull containing it.
+law clamp_in_hull {
+    for a, b: range_t;
+    for x: int;
+    let h = range_hull(a, b);
+    use clamp_bounded(x, a.lo, a.hi);
+    within(clamp(x, a.lo, a.hi), h.lo, h.hi);
+    claim contains(h, clamp(x, a.lo, a.hi));
+}
+
+lemma clamp_bounded(int x, int lo, int hi) {
+    given lo <= hi;
+    within(clamp(x, lo, hi), lo, hi);
+}
+
+// One line that generates four laws.
+macro semilattice(T, f, eq) {
+    law $(f)_closed      = closed2(T, f);
+    law $(f)_commutative = commutative(T, f, eq);
+    law $(f)_associative = associative(T, f, eq);
+    law $(f)_idempotent  = idempotent2(T, f, eq);
+}
+
+// A new kind of claim. `expr` parameters are substituted inside parentheses,
+// so within(a + 1, 0, n) means what it says.
+macro within(e: expr, lo: expr, hi: expr) {
+    e >= lo and e <= hi;
+}
+
+static inline bool contains(range_t r, int x) { return x >= r.lo && x <= r.hi; }

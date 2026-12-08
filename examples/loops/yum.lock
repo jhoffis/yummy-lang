@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "source": "loops.yum",
+  "target": "zig",
+  "prelude_hash": "3779de35844522cd",
+  "fns": [
+    {
+      "name": "fizzbuzz",
+      "hash": "af9a925ed770d74e",
+      "gen_hash": "8c65da86fa11807f",
+      "canon": "fn fizzbuzz(limit: int) {\n    var n = 1\n    while n <= limit {\n        if n % 15 == 0 {\n            print(\"FizzBuzz\")\n        } else if n % 3 == 0 {\n            print(\"Fizz\")\n        } else if n % 5 == 0 {\n            print(\"Buzz\")\n        } else {\n            print(n)\n        }\n        n += 1\n    }\n    <\n}\n",
+      "gen_canon": "fn fizzbuzz(limit: int) {\n    var n = 1\n    while n <= limit {\n        if n % 15 == 0 {\n            print(\"FizzBuzz\")\n        } else if n % 3 == 0 {\n            print(\"Fizz\")\n        } else if n % 5 == 0 {\n            print(\"Buzz\")\n        } else {\n            print(n)\n        }\n        n += 1\n    }\n    <\n}\n",
+      "gen_ctx": "71ebe515bf2d0c90"
+    },
+    {
+      "name": "primes",
+      "hash": "6ae68575c174d0cd",
+      "gen_hash": "ba7a4d89c472e32d",
+      "canon": "fn primes(limit: int) -> [int] {\n    var found: [int] = []\n    for candidate in 2..limit {\n        var prime = true\n        for d in 2..candidate {\n            if d * d > candidate {\n                break\n            }\n            if candidate % d == 0 {\n                prime = false\n                break\n            }\n        }\n        if prime {\n            append(found, candidate)\n        }\n    }\n    < found\n}\n",
+      "gen_canon": "fn primes(limit: int) -> [int] {\n    var found: [int] = []\n    for candidate in 2..limit {\n        var prime = true\n        for d in 2..candidate {\n            if d * d > candidate {\n                break\n            }\n            if candidate % d == 0 {\n                prime = false\n                break\n            }\n        }\n        if prime {\n            append(found, candidate)\n        }\n    }\n    < found\n}\n",
+      "gen_ctx": "71ebe515bf2d0c90"
+    },
+    {
+      "name": "sum_odd",
+      "hash": "4c45003ee6f2e791",
+      "gen_hash": "8e80c5d085b19b88",
+      "canon": "fn sum_odd(nums: [int]) -> int {\n    var total = 0\n    for n in nums {\n        if n % 2 == 0 {\n            continue\n        }\n        total += n\n    }\n    < total\n}\n",
+      "gen_canon": "fn sum_odd(nums: [int]) -> int {\n    var total = 0\n    for n in nums {\n        if n % 2 == 0 {\n            continue\n        }\n        total += n\n    }\n    < total\n}\n",
+      "gen_ctx": "71ebe515bf2d0c90"
+    },
+    {
+      "name": "countdown",
+      "hash": "eec169d2073a59ab",
+      "gen_hash": "42a59e34210c8e3d",
+      "canon": "fn countdown(from: int) -> int {\n    var k = from\n    var ticks = 0\n    while true {\n        k -= 3\n        ticks += 1\n        if k < 0 {\n            break\n        }\n    }\n    < ticks\n}\n",
+      "gen_canon": "fn countdown(from: int) -> int {\n    var k = from\n    var ticks = 0\n    while true {\n        k -= 3\n        ticks += 1\n        if k < 0 {\n            break\n        }\n    }\n    < ticks\n}\n",
+      "gen_ctx": "71ebe515bf2d0c90"
+    },
+    {
+      "name": "main",
+      "hash": "20582590cbc0b952",
+      "gen_hash": "55a1561bad6ffc90",
+      "canon": "fn main() {\n    fizzbuzz(15)\n    ps = primes(30)\n    print(\"primes below 30:\", len(ps), \"of them, the last is\", ps[len(ps) - 1])\n    var nums: [int] = [3, 8, 1, 9, 4]\n    append(nums, 7)\n    for i in 0..len(nums) {\n        nums[i] = nums[i] * 10\n    }\n    print(\"sum of odd primes below 30:\", sum_odd(ps))\n    print(\"nums[0] after scaling:\", nums[0])\n    print(\"countdown from 10 takes\", countdown(10), \"ticks\")\n    <\n}\n",
+      "gen_canon": "fn main() {\n    fizzbuzz(15)\n    ps = primes(30)\n    print(\"primes below 30:\", len(ps), \"of them, the last is\", ps[len(ps) - 1])\n    var nums: [int] = [3, 8, 1, 9, 4]\n    append(nums, 7)\n    for i in 0..len(nums) {\n        nums[i] = nums[i] * 10\n    }\n    print(\"sum of odd primes below 30:\", sum_odd(ps))\n    print(\"nums[0] after scaling:\", nums[0])\n    print(\"countdown from 10 takes\", countdown(10), \"ticks\")\n    <\n}\n",
+      "gen_ctx": "99613b5d8447d5af"
+    }
+  ]
+}

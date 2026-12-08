@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "source": "main.yum",
+  "target": "zig",
+  "prelude_hash": "3779de35844522cd",
+  "fns": [
+    {
+      "name": "main",
+      "hash": "926b1b68bd90b9c2",
+      "gen_hash": "2c3581329b43200f",
+      "canon": "fn main() {\n    shapes: [Shape] = [Shape.rect(Rect{ w: 3, h: 4 }), Shape.circle(2.0), Shape.rect(Rect{ w: 50, h: 50 })]\n    for s in shapes {\n        print(\"area:\", area(s))\n    }\n    print(\"clamp(15, 0, 10) =\", clamp(15, 0, 10))\n    <\n}\n",
+      "gen_canon": "fn main() {\n    shapes: [Shape] = [Shape.rect(Rect{ w: 3, h: 4 }), Shape.circle(2.0), Shape.rect(Rect{ w: 50, h: 50 })]\n    for s in shapes {\n        print(\"area:\", area(s))\n    }\n    print(\"clamp(15, 0, 10) =\", clamp(15, 0, 10))\n    <\n}\n",
+      "gen_ctx": "6907d7841abb9e51"
+    },
+    {
+      "name": "area",
+      "hash": "4b9b19bedfeaad93",
+      "gen_hash": "08466c66b5889ef0",
+      "canon": "fn area(s: Shape) -> float {\n    match s {\n        rect(r) {\n            < float(clamp(r.w * r.h, 0, MAX_AREA))\n        }\n        circle(radius) {\n            < PI * radius * radius\n        }\n    }\n}\n",
+      "gen_canon": "fn area(s: Shape) -> float {\n    match s {\n        rect(r) {\n            < float(clamp(r.w * r.h, 0, MAX_AREA))\n        }\n        circle(radius) {\n            < PI * radius * radius\n        }\n    }\n}\n",
+      "gen_ctx": "3c27067ff4f62571"
+    },
+    {
+      "name": "clamp",
+      "hash": "a1db588865d416c4",
+      "gen_hash": "511732399a764fa8",
+      "canon": "fn clamp(x: int, lo: int, hi: int) -> int {\n    law clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\n    if x < lo {\n        < lo\n    }\n    if x > hi {\n        < hi\n    }\n    < x\n}\n",
+      "gen_canon": "fn clamp(x: int, lo: int, hi: int) -> int {\n    law clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\n    if x < lo {\n        < lo\n    }\n    if x > hi {\n        < hi\n    }\n    < x\n}\n",
+      "gen_ctx": "c10ea484a8db8ff6"
+    }
+  ]
+}

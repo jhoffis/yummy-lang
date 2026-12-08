@@ -1,0 +1,12 @@
+# Zig build output and caches: rebuilt by `zig build` (yumc runs it for you)
+zig-out/
+.zig-cache/
+
+# yumc's local caches (generated sections and contradiction checks).
+# Commit yum.lock and gen/ instead: they are what make a fresh clone build
+# without calling the AI.
+.yum/
+
+# secrets (the API backend reads ANTHROPIC_API_KEY)
+.env
+*.key

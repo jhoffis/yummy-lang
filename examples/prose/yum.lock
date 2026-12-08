@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "source": "prose.yum",
+  "target": "zig",
+  "prelude_hash": "3779de35844522cd",
+  "fns": [
+    {
+      "name": "grow",
+      "hash": "26fb64011e394b9a",
+      "gen_hash": "c4c805f31eba848b",
+      "canon": "fn grow(plants: int, weeks: int) -> int {\n    var count = plants\n    for _ in 0..weeks {\n        count += 1\n        days += 7\n    }\n    < count\n}\n",
+      "gen_canon": "fn grow(plants: int, weeks: int) -> int {\n    var count = plants\n    for _ in 0..weeks {\n        count += 1\n        days += 7\n    }\n    < count\n}\n",
+      "gen_ctx": "a6c8250b2d469668"
+    },
+    {
+      "name": "main",
+      "hash": "fb7f1c5a0102860b",
+      "gen_hash": "885e22abc0d87c27",
+      "canon": "fn main() {\n    n = grow(2, 3)\n    print(\"plants:\", n, \"days:\", days)\n    | draw a small ascii-art flower for each of the `n` plants, side by side\n    | wish the gardener a good day\n    if | `days` is more than two weeks {\n        print(\"Time to harvest.\")\n    } else {\n        print(\"Keep watering.\")\n    }\n    <\n}\n",
+      "gen_canon": "fn main() {\n    n = grow(2, 3)\n    print(\"plants:\", n, \"days:\", days)\n    | draw a small ascii-art flower for each of the `n` plants, side by side\n    | wish the gardener a good day\n    if | `days` is more than two weeks {\n        print(\"Time to harvest.\")\n    } else {\n        print(\"Keep watering.\")\n    }\n    <\n}\n",
+      "gen_ctx": "23ed31a65ce1b6f9"
+    }
+  ]
+}

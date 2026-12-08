@@ -1,0 +1,79 @@
+// Globals, constants, structs, enums, unions and match, with strict typing.
+// Everything is compiled by yumc; only the one `|` line goes to Claude.
+
+const MAX_HP: int = 100
+
+enum Class { warrior, mage, rogue }
+
+struct Hero {
+    name: str
+    class: Class
+    hp: int = MAX_HP       | 0 means knocked out
+    gold: int = 0
+    bag: [str]             | names of the items carried
+}
+
+union Loot {
+    coins: int
+    potion: int            | heals this much
+    item: str
+    nothing
+}
+
+let turns: int = 0         | how many chests have been opened
+
+fn heal(h: Hero, amount: int) -> Hero {
+    law heal(Hero{ name: "a", class: Class.mage, hp: 10 }, amount).hp <= MAX_HP given amount >= 0
+    var out = h
+    out.hp += amount
+    if out.hp > MAX_HP {
+        out.hp = MAX_HP
+    }
+    < out
+}
+
+fn open_chest(h: Hero, loot: Loot) -> Hero {
+    var out = h
+    match loot {
+        coins(n) {
+            out.gold += n
+        }
+        potion(amount) {
+            out = heal(out, amount)
+        }
+        item(name) {
+            append(out.bag, name)
+        }
+        nothing {
+            print("The chest is empty.")
+        }
+    }
+    turns += 1
+    < out
+}
+
+fn title(c: Class) -> str {
+    match c {
+        warrior {
+            < "the Brave"
+        }
+        mage {
+            < "the Wise"
+        }
+        rogue {
+            < "the Quick"
+        }
+    }
+}
+
+fn main() {
+    ~ tone: dramatic fantasy narrator
+    var hero = Hero{ name: "Ayla", class: Class.rogue, hp: 40 }
+    chests: [Loot] = [Loot.coins(25), Loot.potion(80), Loot.item("rope"), Loot.nothing, Loot.item("lantern")]
+    for loot in chests {
+        hero = open_chest(hero, loot)
+    }
+    print(hero.name, title(hero.class), "hp:", hero.hp, "gold:", hero.gold, "items:", len(hero.bag), "chests:", turns)
+    | announce the hero's haul in one sentence, naming the items in `hero`'s bag
+    <
+}

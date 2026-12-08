@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "source": "hello.yum",
+  "target": "zig",
+  "prelude_hash": "3779de35844522cd",
+  "fns": [
+    {
+      "name": "greet",
+      "hash": "e9297a35459529b7",
+      "gen_hash": "2fd37326a557c2fc",
+      "canon": "fn greet(who: str, times: int) {\n    for i in 0..times {\n        print(\"Hello,\", who, \"#\", i + 1)\n    }\n    <\n}\n",
+      "gen_canon": "fn greet(who: str, times: int) {\n    for i in 0..times {\n        print(\"Hello,\", who, \"#\", i + 1)\n    }\n    <\n}\n",
+      "gen_ctx": "3fe613e0b5694955"
+    },
+    {
+      "name": "main",
+      "hash": "f4989544563fec4d",
+      "gen_hash": "4628f3881e04f6fe",
+      "canon": "fn main() {\n    greet(NAME, 3)\n    <\n}\n",
+      "gen_canon": "fn main() {\n    greet(NAME, 3)\n    <\n}\n",
+      "gen_ctx": "5422c2047a80a661"
+    }
+  ]
+}

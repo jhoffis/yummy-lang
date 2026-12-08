@@ -1,0 +1,12 @@
+const MAX_AREA: int = 1000
+
+fn clamp(x: int, lo: int, hi: int) -> int {
+    law clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi
+    if x < lo {
+        < lo
+    }
+    if x > hi {
+        < hi
+    }
+    < x
+}

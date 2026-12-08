@@ -1,0 +1,45 @@
+// Laws: properties yumc checks for every input it can think of (edge values
+// like 0, -1 and limits, then 2000 random samples). yumc writes these tests
+// itself; the AI never sees them, so it can't weaken them.
+
+fn clamp(x: int, lo: int, hi: int) -> int {
+    law clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi
+    law lo <= x and x <= hi => clamp(x, lo, hi) == x
+    if x < lo {
+        < lo
+    }
+    if x > hi {
+        < hi
+    }
+    < x
+}
+
+fn max(a: int, b: int) -> int {
+    law max(a, b) == max(b, a)
+    law max(a, b) >= a and max(a, b) >= b
+    if a > b {
+        < a
+    }
+    < b
+}
+
+fn is_even(n: int) -> bool {
+    law is_even(n) == is_even(n + 2)
+    law is_even(n * 2)
+    law not is_even(n * 2 + 1)
+    < n % 2 == 0
+}
+
+fn average(a: float, b: float) -> float {
+    law average(a, a) == a
+    law a <= b => average(a, b) >= a and average(a, b) <= b
+    < (a + b) / 2.0
+}
+
+fn main() {
+    print("clamp(15, 0, 10) =", clamp(15, 0, 10))
+    print("max(3, 7) =", max(3, 7))
+    print("is_even(42) =", is_even(42))
+    print("average(1.5, 2.5) =", average(1.5, 2.5))
+    <
+}

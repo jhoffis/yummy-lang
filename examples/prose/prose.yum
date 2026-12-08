@@ -1,0 +1,34 @@
+// Prose and code side by side. Code is compiled by yumc; the prose lines
+// become holes that Claude fills. `~` sets the mood for its scope.
+
+~ tone: cozy and short
+
+let days: int = 0 | how many days the garden has been growing
+
+fn grow(plants: int, weeks: int) -> int {
+    var count = plants
+    for _ in 0..weeks {
+        count += 1
+        days += 7
+    }
+    < count
+}
+
+fn main() {
+    n = grow(2, 3)
+    print("plants:", n, "days:", days)
+
+    // a prose block: every line is a `|` line without the bar
+    | {
+        draw a small ascii-art flower for each of the `n` plants, side by side
+        wish the gardener a good day
+    }
+
+    // a prose condition inside real control flow
+    if | `days` is more than two weeks {
+        print("Time to harvest.")
+    } else {
+        print("Keep watering.")
+    }
+    <
+}
