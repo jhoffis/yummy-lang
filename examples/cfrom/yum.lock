@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "source": "cfrom.yum",
+  "target": "zig",
+  "prelude_hash": "d5abed4830a16b24",
+  "fns": [
+    {
+      "name": "hex_distance",
+      "hash": "c9dd2c86816988eb",
+      "gen_hash": "7d1d4d03051ac080",
+      "canon": "int hex_distance(int q1, int r1, int q2, int r2) {1\n}1\n",
+      "gen_canon": "int hex_distance(int q1, int r1, int q2, int r2) {1\n}1\n",
+      "gen_ctx": "3fe613e0b5694955"
+    },
+    {
+      "name": "half",
+      "hash": "a3ca663b6782cbb6",
+      "gen_hash": "e5f9c9aa92ad14db",
+      "canon": "float half(float x) {1\n}1\n",
+      "gen_canon": "float half(float x) {1\n}1\n",
+      "gen_ctx": "3fe613e0b5694955"
+    },
+    {
+      "name": "is_even",
+      "hash": "17272317b385eac6",
+      "gen_hash": "15c822f9ed221d96",
+      "canon": "bool is_even(int n) {1\n}1\n",
+      "gen_canon": "bool is_even(int n) {1\n}1\n",
+      "gen_ctx": "3fe613e0b5694955"
+    },
+    {
+      "name": "greet",
+      "hash": "32c99ff02951fc2c",
+      "gen_hash": "08c23d78ea5ff3ed",
+      "canon": "str greet(str name) {1\n}1\n",
+      "gen_canon": "str greet(str name) {1\n}1\n",
+      "gen_ctx": "3fe613e0b5694955"
+    },
+    {
+      "name": "counter_new",
+      "hash": "d9a696b6637f0c20",
+      "gen_hash": "1be3f85ff5f85331",
+      "canon": "Counter counter_new(int start) {1\n}1\n",
+      "gen_canon": "Counter counter_new(int start) {1\n}1\n",
+      "gen_ctx": "ce89a03b24620d60"
+    },
+    {
+      "name": "counter_add",
+      "hash": "ea68a14d647b99a8",
+      "gen_hash": "ee801aea4e992550",
+      "canon": "counter_add(Counter c, int n) {1\n}1\n",
+      "gen_canon": "counter_add(Counter c, int n) {1\n}1\n",
+      "gen_ctx": "ce89a03b24620d60"
+    },
+    {
+      "name": "counter_get",
+      "hash": "af32358a49539e3f",
+      "gen_hash": "7f22c485920226f4",
+      "canon": "int counter_get(Counter c) {1\n}1\n",
+      "gen_canon": "int counter_get(Counter c) {1\n}1\n",
+      "gen_ctx": "ce89a03b24620d60"
+    },
+    {
+      "name": "dir_step",
+      "hash": "a12ffe709c139734",
+      "gen_hash": "f4dd11142f971edd",
+      "canon": "int dir_step(Dir d) {1\n}1\n",
+      "gen_canon": "int dir_step(Dir d) {1\n}1\n",
+      "gen_ctx": "8e81735c154fd8c8"
+    },
+    {
+      "name": "twice_distance",
+      "hash": "14ae81de515eaedf",
+      "gen_hash": "1963226dd5640faf",
+      "canon": "int twice_distance(int q, int r) {1\nlaw twice_distance(q, r) >= 0 given q > -100 && q < 100 && r > -100 && r < 100\nhex_distance(0, 0, q, r) * 2\n}1\n",
+      "gen_canon": "int twice_distance(int q, int r) {1\nlaw twice_distance(q, r) >= 0 given q > -100 && q < 100 && r > -100 && r < 100\nhex_distance(0, 0, q, r) * 2\n}1\n",
+      "gen_ctx": "bebc6c7d5ce9c518"
+    },
+    {
+      "name": "main",
+      "hash": "ddc76f4e43627673",
+      "gen_hash": "d29c106f2be20624",
+      "canon": "main() {1\nprint(\"distance\", hex_distance(0, 0, 2, -1), \"twice\", twice_distance(3, 3))\nprint(\"half\", half(5.0), \"even\", is_even(4), is_even(7))\nprint(greet(\"yum\"))\nc := counter_new(10)\ncounter_add(c, 5)\nprint(\"counter\", counter_get(c), \"south step\", dir_step(Dir.south))\n}1\n",
+      "gen_canon": "main() {1\nprint(\"distance\", hex_distance(0, 0, 2, -1), \"twice\", twice_distance(3, 3))\nprint(\"half\", half(5.0), \"even\", is_even(4), is_even(7))\nprint(greet(\"yum\"))\nc := counter_new(10)\ncounter_add(c, 5)\nprint(\"counter\", counter_get(c), \"south step\", dir_step(Dir.south))\n}1\n",
+      "gen_ctx": "851156e9da789823"
+    }
+  ]
+}

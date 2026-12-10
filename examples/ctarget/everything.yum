@@ -1,0 +1,194 @@
+// Everything Yum has, compiled to C by yumc itself (`target = c` in .yumconfig).
+// No `|` lines: no AI, no cost. Change the target to zig and the output is the same.
+
+MAX_HP :: 100;
+NAME :: "stress";
+RATE :: 1.5;
+
+enum Class { warrior, mage, rogue }
+
+struct Pos {
+    i32 x
+    i32 y
+}
+
+struct Hero {
+    str name
+    Class class
+    int hp = MAX_HP
+    int gold = 0
+    [str] bag
+    Pos at
+    ?int pet = null
+}
+
+union Loot {
+    int coins
+    int potion
+    str item
+    nothing
+}
+
+int turns = 0;
+[int] seen;
+Hero boss = Hero{ name: "Boss", class: Class.warrior, hp: 999, at: Pos{ x: 0, y: 0 } };
+float ratio = 0.25;
+
+?int index_of([int] xs, int want) {
+    for i in len(xs) {
+        if xs[i] == want {
+            i;
+        }
+    }
+    null;
+}
+
+int clamp(int v, int lo, int hi) {
+    law clamp(v, lo, hi) >= lo given lo <= hi;
+    law clamp(v, lo, hi) <= hi given lo <= hi;
+    min(max(v, lo), hi);
+}
+
+u8 small(u8 a, u8 b) {
+    law small(a, b) >= a given b < 10 and a < 200;
+    a + b;
+}
+
+bool is_long(str s) {
+    law is_long(s) == (len(s) > 5);
+    len(s) > 5;
+}
+
+str title(Class c) {
+    law len(title(c)) > 0;
+    match c {
+        warrior {
+            "the Brave";
+        }
+        mage {
+            "the Wise";
+        }
+        rogue {
+            "the Quick";
+        }
+    }
+}
+
+Hero open_chest(Hero h, Loot loot) {
+    out := h;
+    match loot {
+        coins(n) {
+            out.gold += n;
+        }
+        potion(amount) {
+            out.hp = min(out.hp + amount, MAX_HP);
+        }
+        item(name) {
+            append(out.bag, name);
+        }
+        nothing {
+            print("The chest is empty.");
+        }
+    }
+    turns++;
+    out;
+}
+
+!str load(str path) {
+    text := read_file(path);
+    text;
+}
+
+!int count_chars(str path) {
+    len(load(path));
+}
+
+[[int]] grid(int n) {
+    [[int]] rows = [];
+    for y in n {
+        [int] row = [];
+        for x in n {
+            append(row, x * y);
+        }
+        append(rows, row);
+    }
+    rows;
+}
+
+float mean([int] xs) {
+    total := 0;
+    for x in xs {
+        total += x;
+    }
+    if len(xs) == 0 {
+        0.0;
+    }
+    float(total) / float(len(xs));
+}
+
+!void main {
+    hero := Hero{ name: "Ayla", class: Class.rogue, hp: 40, at: Pos{ x: 3, y: -4 } };
+    [Loot] chests = [Loot.coins(25), Loot.potion(80), Loot.item("rope"), Loot.nothing, Loot.item("lantern")];
+    for loot in chests {
+        hero = open_chest(hero, loot);
+    }
+    print(hero.name, title(hero.class), "hp:", hero.hp, "gold:", hero.gold, "items:", len(hero.bag), "chests:", turns);
+    for item in hero.bag {
+        print(" -", item, len(item), is_long(item));
+    }
+    print(hero.at.x, hero.at.y, abs(hero.at.y), hero.class, NAME, RATE, MAX_HP);
+    print(hero.pet orelse -1, hero.pet == null);
+    hero.pet = 7;
+    print(hero.pet orelse -1, hero.pet != null);
+
+    xs := [4, 8, 15, 16, 23, 42];
+    at := index_of(xs, 15);
+    print(at orelse -1, index_of(xs, 99) orelse -1, index_of(xs, 99) orelse index_of(xs, 42) orelse -2);
+    print(mean(xs), mean([]), clamp(150, 0, 100), small(3, 4), ratio * 2.0, 10 / 4, 10 % 4, 7.0 / 2.0);
+
+    g := grid(4);
+    print(len(g), g[3][3], g[2][1]);
+    total := 0;
+    for row in g {
+        for v in row {
+            if v == 0 {
+                continue;
+            }
+            if v > 6 {
+                break;
+            }
+            total += v;
+        }
+    }
+    print("total", total);
+
+    n := 0;
+    while n < 100 {
+        n += 7;
+        match hero.class {
+            rogue {
+                if n > 30 {
+                    break;
+                }
+            }
+            else {
+                n += 1000;
+            }
+        }
+    }
+    print("n", n, boss.name, boss.hp, len(boss.bag), len(seen));
+    append(seen, n);
+    append(seen, 2);
+    seen[0] = seen[0] + seen[1];
+    print(seen[0], len(seen), not (n == 35) or true, n == 35 and turns == 5);
+    for i in 2..5 {
+        print("i", i);
+    }
+    a := "abc";
+    b := "abc";
+    print(a == b, a != "abd", 1_000 * 3, -n, 0.1 + 0.2, 1.0 / 3.0, 100.0);
+
+    write_file("st.txt", "12345");
+    print(count_chars("st.txt"));
+    delete_file("st.txt");
+}

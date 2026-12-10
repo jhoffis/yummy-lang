@@ -1,0 +1,28 @@
+// Imports another Yum file. All of these mean the same file next to this one:
+//   import abc.yum        a path, no quotes
+//   import "abc.yum"      the same with quotes (needed if the path has spaces)
+//   import abc            short for abc.yum
+// Also shown: `.len` on a list (the same as `len(xs)`), and `?int`, `null` and
+// `orelse` (a value that may be missing, and a default for when it is).
+
+import abc.yum
+
+main {
+    five := first_letters(5);
+    print("letters:", five.len, "last:", five[five.len - 1]);
+
+    if triangle(5) == 15 {
+        print("triangle(5) is 15");
+    }
+
+    // `orelse` gives a default when the answer is null
+    print("4 is at", index_of(five, 4) orelse -1, "and 8 is at", index_of(five, 8) orelse -1);
+    if index_of(five, 9) == null {
+        print("9 is not in the first five letters");
+    }
+
+    all := first_letters(100);
+    if is_full(all) {
+        print("a full alphabet has", all.len, "letters");
+    }
+}

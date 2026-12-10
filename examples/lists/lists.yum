@@ -1,0 +1,75 @@
+// Lists in code: no `|` lines, so no AI and no cost.
+// append, insert, remove, pop, clear, reverse, sort, contains and find are
+// compiled by yumc. Lists are values: a copy never changes the original.
+
+struct Task {
+    str name
+    int priority
+}
+
+// The names of the `count` most urgent tasks, most urgent first.
+[str] most_urgent([Task] tasks, int count) {
+    left := tasks;                      // a copy: `tasks` is not changed
+    [str] names = [];
+    while len(left) > 0 and len(names) < count {
+        best := 0;
+        for i in len(left) {
+            if left[i].priority > left[best].priority {
+                best = i;
+            }
+        }
+        append(names, left[best].name);
+        remove(left, best);
+    }
+    names;
+}
+
+int median([int] xs) {
+    if len(xs) == 0 {
+        0;
+    }
+    ordered := xs;
+    sort(ordered);
+    ordered[len(ordered) / 2];
+}
+
+int middle(int a, int b, int c) {
+    law middle(a, b, c) >= min(a, min(b, c));
+    law middle(a, b, c) <= max(a, max(b, c));
+    law middle(a, a, b) == a;
+    median([a, b, c]);
+}
+
+str show([int] xs) {
+    [str] parts = [];
+    for x in xs {
+        append(parts, str(x));
+    }
+    "[" + join(parts, " ") + "]";
+}
+
+main {
+    scores := [70, 12, 95, 40, 88];
+    ordered := scores;
+    sort(ordered);
+    print(show(scores), "sorted:", show(ordered), "median:", median(scores));
+    print("has 95:", contains(scores, 95), "where:", find(scores, 95) orelse -1, "has 1:", contains(scores, 1));
+    if at := find(scores, 40) {
+        print("40 is item", at);
+    }
+
+    reverse(ordered);
+    best := pop(ordered);
+    insert(ordered, 0, 100);
+    remove(ordered, 1);
+    print(show(ordered), "popped:", best, "middle of 3, 9, 5:", middle(3, 9, 5));
+
+    tasks := [Task{ name: "water plants", priority: 2 }, Task{ name: "fix the roof", priority: 9 }, Task{ name: "call mum", priority: 5 }];
+    print(join(most_urgent(tasks, 2), ", "), "- tasks left:", len(tasks));
+
+    words := split("pear apple fig banana", " ");
+    sort(words);
+    print(join(words, " "), contains(words, "fig"));
+    clear(words);
+    print(len(words));
+}

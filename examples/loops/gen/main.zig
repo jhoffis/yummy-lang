@@ -10,108 +10,118 @@ const std = @import("std");
 
 // yum:begin fn fizzbuzz
 // yum:compiled
-// yum:L5
+// yum:L3
 pub fn fizzbuzz(limit: i64) void {
     var n: i64 = 1;
-    while ((n <= limit)) {
-        if ((@rem(n, 15) == 0)) {
-            std.debug.print("{s}\n", .{ "FizzBuzz" });
+    while ((n <= limit)) { // L5
+        if ((@rem(n, 15) == 0)) { // L6
+            std.debug.print("{s}\n", .{ "FizzBuzz" }); // L7
         } else if ((@rem(n, 3) == 0)) {
-            std.debug.print("{s}\n", .{ "Fizz" });
+            std.debug.print("{s}\n", .{ "Fizz" }); // L9
         } else if ((@rem(n, 5) == 0)) {
-            std.debug.print("{s}\n", .{ "Buzz" });
+            std.debug.print("{s}\n", .{ "Buzz" }); // L11
         } else {
-            std.debug.print("{d}\n", .{ n });
+            std.debug.print("{d}\n", .{ n }); // L13
         }
-        n += 1;
+        n += 1; // L15
     }
-    return;
 }
 // yum:end fn fizzbuzz
 
 // yum:begin fn primes
 // yum:compiled
-// yum:L23
+// yum:L19
 pub fn primes(limit: i64) std.ArrayList(i64) {
     var found: std.ArrayList(i64) = .empty;
-    {
-        const yum_end25: i64 = limit;
+    { // L21
+        const yum_end21: i64 = limit;
         var candidate: i64 = 2;
-        while (candidate < yum_end25) : (candidate += 1) {
+        while (candidate < yum_end21) : (candidate += 1) {
             var prime: bool = true;
-            {
-                const yum_end27: i64 = candidate;
+            { // L23
+                const yum_end23: i64 = candidate;
                 var d: i64 = 2;
-                while (d < yum_end27) : (d += 1) {
-                    if (((d * d) > candidate)) {
+                while (d < yum_end23) : (d += 1) {
+                    if (((d * d) > candidate)) { // L24
                         break;
                     }
-                    if ((@rem(candidate, d) == 0)) {
-                        prime = false;
+                    if ((@rem(candidate, d) == 0)) { // L27
+                        prime = false; // L28
                         break;
                     }
                 }
             }
-            if (prime) {
-                found.append(std.heap.page_allocator, candidate) catch @panic("out of memory");
+            if (prime) { // L32
+                found.append(std.heap.page_allocator, candidate) catch @panic("out of memory"); // L33
             }
         }
     }
-    return found;
+    return found; // L36
 }
 // yum:end fn primes
 
 // yum:begin fn sum_odd
 // yum:compiled
-// yum:L44
+// yum:L39
 pub fn sum_odd(nums: std.ArrayList(i64)) i64 {
     var total: i64 = 0;
-    for (nums.items) |n| {
-        if ((@rem(n, 2) == 0)) {
+    for (nums.items) |n| { // L41
+        if ((@rem(n, 2) == 0)) { // L42
             continue;
         }
-        total += n;
+        total += n; // L45
     }
-    return total;
+    return total; // L47
 }
 // yum:end fn sum_odd
 
 // yum:begin fn countdown
 // yum:compiled
-// yum:L56
+// yum:L50
 pub fn countdown(from: i64) i64 {
     var k: i64 = from;
     var ticks: i64 = 0;
-    while (true) {
-        k -= 3;
-        ticks += 1;
-        if ((k < 0)) {
+    while (true) { // L53
+        k -= 3; // L54
+        ticks += 1; // L55
+        if ((k < 0)) { // L56
             break;
         }
     }
-    return ticks;
+    return ticks; // L60
 }
 // yum:end fn countdown
 
+// yum:begin fn low_bits
+// yum:compiled
+// yum:L65
+pub fn low_bits(value: u8, bits: i64) u8 {
+    const mask: i64 = (std.math.shl(i64, 1, bits) - 1);
+    return (value & @as(u8, @intCast(mask))); // L67
+}
+// yum:end fn low_bits
+
 // yum:begin fn main
 // yum:compiled
-// yum:L69
+// yum:L70
 pub fn main() void {
-    fizzbuzz(15);
+    fizzbuzz(15); // L71
     const ps: std.ArrayList(i64) = primes(30);
-    std.debug.print("{s} {d} {s} {d}\n", .{ "primes below 30:", @as(i64, @intCast(ps.items.len)), "of them, the last is", ps.items[@intCast((@as(i64, @intCast(ps.items.len)) - 1))] });
+    std.debug.print("{s} {d} {s} {d}\n", .{ "primes below 30:", @as(i64, @intCast(ps.items.len)), "of them, the last is", ps.items[@intCast((@as(i64, @intCast(ps.items.len)) - 1))] }); // L73
     var nums: std.ArrayList(i64) = yum_list1: { var yum_l1: std.ArrayList(i64) = .empty; yum_l1.appendSlice(std.heap.page_allocator, &[_]i64{ 3, 8, 1, 9, 4 }) catch @panic("out of memory"); break :yum_list1 yum_l1; };
-    nums.append(std.heap.page_allocator, 7) catch @panic("out of memory");
-    {
-        const yum_end77: i64 = @as(i64, @intCast(nums.items.len));
+    nums.append(std.heap.page_allocator, 7) catch @panic("out of memory"); // L75
+    { // L76
+        const yum_end76: i64 = @as(i64, @intCast(nums.items.len));
         var i: i64 = 0;
-        while (i < yum_end77) : (i += 1) {
-            nums.items[@intCast(i)] = (nums.items[@intCast(i)] * 10);
+        while (i < yum_end76) : (i += 1) {
+            nums.items[@intCast(i)] = (nums.items[@intCast(i)] * 10); // L77
         }
     }
-    std.debug.print("{s} {d}\n", .{ "sum of odd primes below 30:", sum_odd(ps) });
-    std.debug.print("{s} {d}\n", .{ "nums[0] after scaling:", nums.items[@intCast(0)] });
-    std.debug.print("{s} {d} {s}\n", .{ "countdown from 10 takes", countdown(10), "ticks" });
-    return;
+    std.debug.print("{s} {d}\n", .{ "sum of odd primes below 30:", sum_odd(ps) }); // L79
+    std.debug.print("{s} {d}\n", .{ "nums[0] after scaling:", nums.items[@intCast(0)] }); // L80
+    std.debug.print("{s} {d} {s}\n", .{ "countdown from 10 takes", countdown(10), "ticks" }); // L81
+    std.debug.print("{s} {d} {s} {d} {s} {d}\n", .{ "low 4 bits of 181:", low_bits(181, 4), "\t6 ^ 3 =", (6 ^ 3), "\t1 << 10 =", std.math.shl(i64, 1, 10) }); // L82
+    std.debug.print("{s} {d} {d} {d}\n", .{ "min, max, abs:", @as(i64, @min(3, 8)), @as(i64, @max(3, 8)), @as(i64, @intCast(@abs(@as(i64, (3 - 8))))) }); // L83
+    if (!(((@as(i64, @intCast(nums.items.len)) == 6) and !(((nums.items[@intCast(0)] < 0) or (nums.items[@intCast(0)] > 100)))))) @panic("assert failed on line 84: len(nums) == 6 && !(nums[0] < 0 || nums[0] > 100)"); // L84
 }
 // yum:end fn main

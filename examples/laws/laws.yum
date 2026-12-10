@@ -2,44 +2,52 @@
 // like 0, -1 and limits, then 2000 random samples). yumc writes these tests
 // itself; the AI never sees them, so it can't weaken them.
 
-fn clamp(x: int, lo: int, hi: int) -> int {
-    law clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi
-    law lo <= x and x <= hi => clamp(x, lo, hi) == x
+int clamp(int x, int lo, int hi) {
+    law clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi;
+    law lo <= x and x <= hi => clamp(x, lo, hi) == x;
     if x < lo {
-        < lo
+        lo;
     }
     if x > hi {
-        < hi
+        hi;
     }
-    < x
+    x;
 }
 
-fn max(a: int, b: int) -> int {
-    law max(a, b) == max(b, a)
-    law max(a, b) >= a and max(a, b) >= b
+int largest(int a, int b) {
+    law largest(a, b) == largest(b, a);
+    law largest(a, b) >= a and largest(a, b) >= b;
+    law largest(a, b) == max(a, b);
     if a > b {
-        < a
+        a;
     }
-    < b
+    b;
 }
 
-fn is_even(n: int) -> bool {
-    law is_even(n) == is_even(n + 2)
-    law is_even(n * 2)
-    law not is_even(n * 2 + 1)
-    < n % 2 == 0
+bool is_even(int n) {
+    law is_even(n) == is_even(n + 2);
+    law is_even(n * 2);
+    law not is_even(n * 2 + 1);
+    n % 2 == 0;
 }
 
-fn average(a: float, b: float) -> float {
-    law average(a, a) == a
-    law a <= b => average(a, b) >= a and average(a, b) <= b
-    < (a + b) / 2.0
+float average(float a, float b) {
+    law average(a, a) == a;
+    law a <= b => average(a, b) >= a and average(a, b) <= b;
+    (a + b) / 2.0;
 }
 
-fn main() {
-    print("clamp(15, 0, 10) =", clamp(15, 0, 10))
-    print("max(3, 7) =", max(3, 7))
-    print("is_even(42) =", is_even(42))
-    print("average(1.5, 2.5) =", average(1.5, 2.5))
-    <
+// a law over a specific integer type tries the edge values that fit it
+u8 halve(u8 n) {
+    law halve(n) <= n;
+    law halve(n) * 2 == n given n % 2 == 0;
+    n / 2;
+}
+
+main {
+    print("clamp(15, 0, 10) =", clamp(15, 0, 10));
+    print("largest(3, 7) =", largest(3, 7));
+    print("is_even(42) =", is_even(42));
+    print("average(1.5, 2.5) =", average(1.5, 2.5));
+    print("halve(200) =", halve(200));
 }

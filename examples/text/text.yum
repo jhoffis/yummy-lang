@@ -1,0 +1,74 @@
+// Working with text, all in code: no `|` lines, so no AI and no cost.
+// `a + b` joins two strings, str(x) turns a value into text, and the
+// builtins split, search and convert. The laws are tested on every build.
+
+enum Level { info, warning, error }
+
+struct Entry {
+    Level level
+    str text
+    ?int code             | the number after `#` when the line has one
+}
+
+// "warning: disk almost full #507" -> Entry
+Entry parse(str line) {
+    level := Level.info;
+    rest := trim(line);
+    if starts_with(lower(rest), "warning:") {
+        level = Level.warning;
+        rest = trim(slice(rest, 8, len(rest)));
+    } else if starts_with(lower(rest), "error:") {
+        level = Level.error;
+        rest = trim(slice(rest, 6, len(rest)));
+    }
+    ?int code = null;
+    at := find(rest, "#");
+    if at != null {
+        hash := at orelse 0;
+        code = to_int(slice(rest, hash + 1, len(rest)));
+        rest = trim(slice(rest, 0, hash));
+    }
+    Entry{ level: level, text: rest, code: code };
+}
+
+str initials(str name) {
+    law len(initials(name)) <= len(name);
+    out := "";
+    for word in split(name, " ") {
+        if len(word) > 0 {
+            out = out + upper(slice(word, 0, 1));
+        }
+    }
+    out;
+}
+
+str shout(str s) {
+    law len(shout(s)) == len(s) + 1;
+    law starts_with(shout(s), upper(s));
+    upper(s) + "!";
+}
+
+int sum_csv(str line) {
+    law sum_csv(upper(line)) == sum_csv(line);
+    total := 0;
+    for part in split(line, ",") {
+        total += to_int(trim(part)) orelse 0;
+    }
+    total;
+}
+
+main {
+    log := "started\nWarning: disk almost full #507\nerror: no route to host #113\n  all done  ";
+    errors := 0;
+    for line in split(log, "\n") {
+        e := parse(line);
+        if e.level == Level.error {
+            errors++;
+        }
+        print("[" + upper(str(e.level)) + "]", e.text, "code:", e.code orelse 0);
+    }
+    print(str(errors) + " error(s)");
+
+    print(initials("ada king lovelace"), shout("hello"), sum_csv("1, 2, 3, x, 10"));
+    print(join(split("the quick brown fox", " "), "_"), replace("a-b-c", "-", " + "), repeat("=", 12));
+}

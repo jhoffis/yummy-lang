@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "source": "main.yum",
+  "target": "zig",
+  "prelude_hash": "3779de35844522cd",
+  "fns": [
+    {
+      "name": "main",
+      "hash": "4e76d85c6225b240",
+      "gen_hash": "3e62ba32ed1173a3",
+      "canon": "main() {1\nfive := first_letters(5)\nprint(\"letters:\", five.len, \"last:\", five[five.len - 1])\nif triangle(5) == 15 {2\nprint(\"triangle(5) is 15\")\n}2\nprint(\"4 is at\", index_of(five, 4) orelse -1, \"and 8 is at\", index_of(five, 8) orelse -1)\nif index_of(five, 9) == null {2\nprint(\"9 is not in the first five letters\")\n}2\nall := first_letters(100)\nif is_full(all) {2\nprint(\"a full alphabet has\", all.len, \"letters\")\n}2\n}1\n",
+      "gen_canon": "main() {1\nfive := first_letters(5)\nprint(\"letters:\", five.len, \"last:\", five[five.len - 1])\nif triangle(5) == 15 {2\nprint(\"triangle(5) is 15\")\n}2\nprint(\"4 is at\", index_of(five, 4) orelse -1, \"and 8 is at\", index_of(five, 8) orelse -1)\nif index_of(five, 9) == null {2\nprint(\"9 is not in the first five letters\")\n}2\nall := first_letters(100)\nif is_full(all) {2\nprint(\"a full alphabet has\", all.len, \"letters\")\n}2\n}1\n",
+      "gen_ctx": "e706e07a427ad448"
+    },
+    {
+      "name": "triangle",
+      "hash": "10ffa3fa47d4e81c",
+      "gen_hash": "2763113918420a63",
+      "canon": "int triangle(int n) {1\nlaw triangle(n) == triangle(n - 1) + n given n > 0 && n < 1000\ntotal := 0\nfor i in 1..n + 1 {2\ntotal += i\n}2\ntotal\n}1\n",
+      "gen_canon": "int triangle(int n) {1\nlaw triangle(n) == triangle(n - 1) + n given n > 0 && n < 1000\ntotal := 0\nfor i in 1..n + 1 {2\ntotal += i\n}2\ntotal\n}1\n",
+      "gen_ctx": "10e9a96a83ce6035"
+    },
+    {
+      "name": "first_letters",
+      "hash": "f538895523314e72",
+      "gen_hash": "37bf5b0b3ae493f5",
+      "canon": "[int] first_letters(int n) {1\n[int] out = []\nfor i in 1..min(n, LETTERS) + 1 {2\nappend(out, i)\n}2\nout\n}1\n",
+      "gen_canon": "[int] first_letters(int n) {1\n[int] out = []\nfor i in 1..min(n, LETTERS) + 1 {2\nappend(out, i)\n}2\nout\n}1\n",
+      "gen_ctx": "bfaee46dfd66544f"
+    },
+    {
+      "name": "is_full",
+      "hash": "35497f8e5597f298",
+      "gen_hash": "0be211a1737d9373",
+      "canon": "bool is_full([int] letters) {1\nletters.len == LETTERS\n}1\n",
+      "gen_canon": "bool is_full([int] letters) {1\nletters.len == LETTERS\n}1\n",
+      "gen_ctx": "bfaee46dfd66544f"
+    },
+    {
+      "name": "index_of",
+      "hash": "7a7dd100f69a3474",
+      "gen_hash": "5994a44d7ffcde83",
+      "canon": "?int index_of([int] xs, int want) {1\nfor i in 0..xs.len {2\nif xs[i] == want {3\ni\n}3\n}2\nnull\n}1\n",
+      "gen_canon": "?int index_of([int] xs, int want) {1\nfor i in 0..xs.len {2\nif xs[i] == want {3\ni\n}3\n}2\nnull\n}1\n",
+      "gen_ctx": "3fe613e0b5694955"
+    }
+  ]
+}

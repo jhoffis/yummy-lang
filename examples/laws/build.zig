@@ -16,6 +16,8 @@ pub fn build(b: *std.Build) void {
 
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
+    // `zig build run -- a b` (and `yumc run -- a b`): the arguments of `main(args)`
+    if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run.addPassthruArgs() else if (b.args) |args| run.addArgs(args);
     b.step("run", "Run the program").dependOn(&run.step);
 
     // laws become `test` blocks (SPEC.md 5.6)

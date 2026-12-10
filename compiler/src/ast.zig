@@ -2,7 +2,7 @@
 const std = @import("std");
 const u = @import("util.zig");
 
-pub const ExprKind = enum { string, int, float, boolean, ident, call, binary, unary, field, struct_lit, list, index };
+pub const ExprKind = enum { string, int, float, boolean, null_lit, ident, call, binary, unary, field, struct_lit, list, index };
 
 /// `name: value` inside a struct literal.
 pub const FieldInit = struct { name: []const u8, value: Expr };
@@ -23,6 +23,8 @@ pub const Expr = struct {
     fields: []const FieldInit = &.{},
     /// Items of a `.list` literal.
     items: []const Expr = &.{},
+    /// Written inside parentheses: `(a & b)`. Mixing some operators is only allowed then.
+    grouped: bool = false,
 };
 
 pub const Call = struct {
@@ -40,6 +42,16 @@ pub const Intent = struct {
     children: []const Stmt,
     has_block: bool,
     /// Column where the text starts, for lines inside a `| { }` prose block (0 = col + 2).
+    text_col: u32 = 0,
+};
+
+/// `§ text`: a note to the AI at this spot (a "by the way"). Unlike a `|` line it
+/// asks for no code of its own: it only gives context for the code around it.
+pub const Hint = struct {
+    text: []const u8,
+    line: u32,
+    col: u32,
+    /// Column where the text starts.
     text_col: u32 = 0,
 };
 
@@ -71,7 +83,7 @@ pub const Attr = struct {
     col: u32,
 };
 
-/// `name = expr`, `name: T = expr`, `var name[: T] = expr`, or `_ = expr` (discard).
+/// `name := expr`, `Type name = expr`, `name :: expr` (a constant), or `_ = expr` (discard).
 pub const Bind = struct {
     /// "_" for a discard.
     name: []const u8,
@@ -79,8 +91,8 @@ pub const Bind = struct {
     value: Expr,
     line: u32,
     col: u32,
-    /// `var`: a local that can be assigned again.
-    mutable: bool = false,
+    /// Declared with `::`: can never be assigned.
+    is_const: bool = false,
 
     pub fn isDiscard(b: Bind) bool {
         return u.eql(b.name, "_");
@@ -103,21 +115,26 @@ pub const Cond = union(enum) {
     prose: []const u8,
 };
 
-/// `if cond { ... } else if cond { ... } else { ... }`. An `else if` is stored as an
-/// `else` block holding one `If` with `chained = true`.
+/// `if cond { } else if cond { } else { }`, optionally `} unless cond`. An
+/// `else if` is stored as an `else` block holding one `If` with `chained = true`.
 pub const If = struct {
     cond: Cond,
+    /// `if name := maybe {`: `cond` is a `?T` expression; the branch runs when it
+    /// holds a value, with `name` as that value.
+    bind: ?[]const u8 = null,
     then: []const Stmt,
     else_body: ?[]const Stmt,
     chained: bool = false,
+    /// `unless cond` after the chain: when it holds, none of the branches run.
+    unless: ?Cond = null,
     line: u32,
     col: u32,
 };
 
-/// `target = value` or `target += value` on a `var`, a `let` or a field of one.
+/// `target = value` or `target += value` on a local, a global or a field of one.
 pub const Assign = struct {
     target: Expr,
-    /// "=", "+=", "-=", "*=", "/=" or "%=".
+    /// "=", "+=", "-=", "*=", "/=" or "%=" (`x++` is `x += 1`).
     op: []const u8,
     value: Expr,
     line: u32,
@@ -146,16 +163,19 @@ pub const Match = struct {
 /// `while cond { ... }`; the condition is an expression or `| prose`.
 pub const While = struct {
     cond: Cond,
+    /// `while name := maybe {`: loops as long as the `?T` in `cond` has a value.
+    bind: ?[]const u8 = null,
     body: []const Stmt,
     line: u32,
     col: u32,
 };
 
-/// `for x in list { }` or `for i in lo..hi { }` (hi excluded).
+/// `for x in list`, `for i in lo..hi` (hi excluded), `for i in n` (0..n) or
+/// `for n` (repeat n times: the name is "_" and the range starts at 0).
 pub const For = struct {
     /// Loop variable, or "_".
     name: []const u8,
-    /// The list, or the range start.
+    /// The list, the count, or the range start.
     iter: Expr,
     /// Range end, for `lo..hi`.
     range_end: ?Expr = null,
@@ -173,6 +193,7 @@ pub const Stmt = union(enum) {
     @"break": Jump,
     @"continue": Jump,
     intent: Intent,
+    hint: Hint,
     explicit: Explicit,
     ret: Ret,
     call: Call,
@@ -197,7 +218,10 @@ pub const Stmt = union(enum) {
 
 pub const Param = struct {
     name: []const u8,
+    /// "?" for a parameter written without a type, until check.resolve fills it in.
     ty: []const u8,
+    /// Written without a type: the type comes from the calls.
+    inferred: bool = false,
     line: u32,
     col: u32,
 };
@@ -211,6 +235,8 @@ pub const Fn = struct {
     line: u32,
     col: u32,
     end_line: u32,
+    /// `extern T name(...)`: a C function from the headers in `.yumconfig`. No body.
+    is_extern: bool = false,
 
     pub fn returnsValue(f: Fn) bool {
         const t = f.ret_type orelse return false;
@@ -254,6 +280,8 @@ pub const TypeDecl = struct {
     desc: ?[]const u8 = null,
     line: u32,
     col: u32,
+    /// `extern type Name`: a pointer to the C type of that name (kind is `opaque`).
+    is_extern: bool = false,
 
     pub fn field(t: TypeDecl, name: []const u8) ?Field {
         for (t.fields) |f| if (u.eql(f.name, name)) return f;
@@ -261,7 +289,8 @@ pub const TypeDecl = struct {
     }
 };
 
-/// `const NAME: T = value` at the top level.
+/// `NAME :: value` or `Type NAME :: value` at the top level. Without a type,
+/// `ty` is "" until check.resolve fills it in.
 pub const Const = struct {
     name: []const u8,
     ty: []const u8,
@@ -391,4 +420,259 @@ pub fn at(line: u32) []const u8 {
     const s = sourceOf(line) orelse return u.fmt("line {d}", .{line});
     if (sources.len <= 1) return u.fmt("line {d}", .{line});
     return u.fmt("{s}:{d}", .{ s.path, line - s.base });
+}
+
+// ---- numbers ----------------------------------------------------------------------
+
+/// Integer types of a fixed size. `int` is any integer: it takes the size of
+/// the specific type it meets, and is 64 bits when it meets none.
+pub const sized_ints = [_][]const u8{ "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64" };
+
+fn canFailBase(t: []const u8) []const u8 {
+    return if (t.len > 0 and t[0] == '!') t[1..] else t;
+}
+
+pub fn isSizedInt(t: []const u8) bool {
+    const b = canFailBase(t);
+    for (sized_ints) |s| if (u.eql(b, s)) return true;
+    return false;
+}
+
+/// `int` or a specific integer type.
+pub fn isInt(t: []const u8) bool {
+    return u.eql(canFailBase(t), "int") or isSizedInt(t);
+}
+
+/// The type two values meet in: the same type, or the specific integer type
+/// when the other one is `int`. Null when they can't be mixed.
+pub fn unify(a: []const u8, b: []const u8) ?[]const u8 {
+    const x = canFailBase(a);
+    const y = canFailBase(b);
+    if (u.eql(x, y)) return x;
+    if (isInt(x) and isInt(y)) {
+        if (u.eql(x, "int")) return y;
+        if (u.eql(y, "int")) return x;
+    }
+    return null;
+}
+
+// ---- what the source leaves out ---------------------------------------------------
+
+/// Builtins that give a value.
+pub const value_builtins = [_][]const u8{ "float", "int", "len", "min", "max", "abs", "str", "pop" } ++ sized_ints;
+
+pub fn isValueBuiltin(name: []const u8) bool {
+    for (value_builtins) |b| if (u.eql(name, b)) return true;
+    if (findFileBuiltin(name)) |fb| return !u.eql(fb.ret, "!void");
+    if (findTextBuiltin(name) != null) return true;
+    return false;
+}
+
+/// A builtin for files and folders. Paths are relative to the working folder.
+pub const FileBuiltin = struct {
+    name: []const u8,
+    params: []const []const u8,
+    ret: []const u8,
+};
+
+pub const file_builtins = [_]FileBuiltin{
+    .{ .name = "read_file", .params = &.{"str"}, .ret = "!str" },
+    .{ .name = "write_file", .params = &.{ "str", "str" }, .ret = "!void" },
+    .{ .name = "append_file", .params = &.{ "str", "str" }, .ret = "!void" },
+    .{ .name = "delete_file", .params = &.{"str"}, .ret = "!void" },
+    .{ .name = "file_exists", .params = &.{"str"}, .ret = "bool" },
+    .{ .name = "list_folder", .params = &.{"str"}, .ret = "![str]" },
+    .{ .name = "make_folder", .params = &.{"str"}, .ret = "!void" },
+    .{ .name = "delete_folder", .params = &.{"str"}, .ret = "!void" },
+    .{ .name = "open_file", .params = &.{"str"}, .ret = "!void" },
+    .{ .name = "open_folder", .params = &.{"str"}, .ret = "!void" },
+};
+
+pub fn findFileBuiltin(name: []const u8) ?FileBuiltin {
+    for (file_builtins) |fb| if (u.eql(name, fb.name)) return fb;
+    return null;
+}
+
+/// A builtin for text (SPEC.md 5.4f). `str(x)` and `a + b` on two `str`
+/// values are compiled apart: they aren't in this table.
+pub const text_builtins = [_]FileBuiltin{
+    .{ .name = "contains", .params = &.{ "str", "str" }, .ret = "bool" },
+    .{ .name = "starts_with", .params = &.{ "str", "str" }, .ret = "bool" },
+    .{ .name = "ends_with", .params = &.{ "str", "str" }, .ret = "bool" },
+    .{ .name = "find", .params = &.{ "str", "str" }, .ret = "?int" },
+    .{ .name = "slice", .params = &.{ "str", "int", "int" }, .ret = "str" },
+    .{ .name = "split", .params = &.{ "str", "str" }, .ret = "[str]" },
+    .{ .name = "join", .params = &.{ "[str]", "str" }, .ret = "str" },
+    .{ .name = "trim", .params = &.{"str"}, .ret = "str" },
+    .{ .name = "upper", .params = &.{"str"}, .ret = "str" },
+    .{ .name = "lower", .params = &.{"str"}, .ret = "str" },
+    .{ .name = "replace", .params = &.{ "str", "str", "str" }, .ret = "str" },
+    .{ .name = "repeat", .params = &.{ "str", "int" }, .ret = "str" },
+    .{ .name = "to_int", .params = &.{"str"}, .ret = "?int" },
+    .{ .name = "to_float", .params = &.{"str"}, .ret = "?float" },
+};
+
+pub fn findTextBuiltin(name: []const u8) ?FileBuiltin {
+    for (text_builtins) |tb| if (u.eql(name, tb.name)) return tb;
+    return null;
+}
+
+/// A call alone on a line, in a function that returns a value: when the call
+/// gives a value, that value is returned (like any value alone on a line).
+pub fn callIsReturn(file: File, f: Fn, call: Call) bool {
+    if (!f.returnsValue()) return false;
+    if (std.mem.indexOfScalar(u8, call.name, '.') != null) return true; // `Type.variant(v)`
+    if (file.findFn(call.name)) |callee| return callee.returnsValue();
+    return isValueBuiltin(call.name);
+}
+
+/// Whether a local is changed after its declaration. yumc works this out, so
+/// the source never says `var` or `const`.
+pub const Mut = enum {
+    /// Never assigned: a constant in the generated code.
+    never,
+    /// Assigned (or appended to) by code.
+    code,
+    /// Only a `|` line or explicit code mentions it, and may change it.
+    prose,
+};
+
+pub fn mutability(stmts: []const Stmt, name: []const u8) Mut {
+    var m: Mut = .never;
+    scanMut(stmts, name, &m);
+    return m;
+}
+
+/// The variable at the root of `a.b[i].c`.
+pub fn rootName(e: Expr) ?[]const u8 {
+    var r = e;
+    while (r.kind == .field or r.kind == .index) r = r.lhs.?.*;
+    return if (r.kind == .ident) r.text else null;
+}
+
+fn hasWord(text: []const u8, word: []const u8) bool {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, text, from, word)) |hit| {
+        const end = hit + word.len;
+        const left = hit == 0 or !u.isIdentChar(text[hit - 1]);
+        const right = end >= text.len or !u.isIdentChar(text[end]);
+        if (left and right) return true;
+        from = hit + 1;
+    }
+    return false;
+}
+
+/// Builtins that change the list they are given (SPEC.md 5.4g).
+pub const list_mutators = [_][]const u8{ "append", "remove", "insert", "pop", "clear", "reverse", "sort" };
+
+pub fn isListMutator(name: []const u8) bool {
+    for (list_mutators) |m| if (u.eql(name, m)) return true;
+    return false;
+}
+
+/// True if `e` holds a call that changes the list `name` (`pop(name)` in a
+/// larger expression, say).
+pub fn exprMutates(e: Expr, name: []const u8) bool {
+    switch (e.kind) {
+        .call => {
+            const c = e.call.?.*;
+            // sort and reverse move the items but not the list itself: a constant list in Zig
+            if (isListMutator(c.name) and !u.eql(c.name, "sort") and !u.eql(c.name, "reverse") and c.args.len > 0) if (rootName(c.args[0])) |r| if (u.eql(r, name)) return true;
+            for (c.args) |a| if (exprMutates(a, name)) return true;
+            return false;
+        },
+        .unary => return exprMutates(e.lhs.?.*, name),
+        .binary, .index => return exprMutates(e.lhs.?.*, name) or exprMutates(e.rhs.?.*, name),
+        .field => return exprMutates(e.lhs.?.*, name),
+        .struct_lit => {
+            for (e.fields) |fi| if (exprMutates(fi.value, name)) return true;
+            return false;
+        },
+        .list => {
+            for (e.items) |it| if (exprMutates(it, name)) return true;
+            return false;
+        },
+        else => return false,
+    }
+}
+
+fn condMutates(c: Cond, name: []const u8) bool {
+    return switch (c) {
+        .expr => |e| exprMutates(e, name),
+        .prose => false,
+    };
+}
+
+fn scanMut(stmts: []const Stmt, name: []const u8, m: *Mut) void {
+    for (stmts) |s| switch (s) {
+        .assign => |a| {
+            if (exprMutates(a.value, name)) m.* = .code;
+            if (rootName(a.target)) |r| if (u.eql(r, name)) {
+                m.* = .code;
+            };
+        },
+        .call => |c| {
+            const cp: Expr = .{ .kind = .call, .text = c.name, .call = @constCast(&c) };
+            if (exprMutates(cp, name)) m.* = .code;
+        },
+        .bind => |b| if (exprMutates(b.value, name)) {
+            m.* = .code;
+        },
+        .ret => |r| if (r.value) |v| {
+            if (exprMutates(v, name)) m.* = .code;
+        },
+        .intent => |it| {
+            if (m.* == .never and hasWord(it.text, name)) m.* = .prose;
+            scanMut(it.children, name, m);
+        },
+        .explicit => |e| if (m.* == .never and hasWord(e.raw, name)) {
+            m.* = .prose;
+        },
+        .@"if" => |f| {
+            if (condMutates(f.cond, name)) m.* = .code;
+            scanMut(f.then, name, m);
+            if (f.else_body) |eb| scanMut(eb, name, m);
+        },
+        .@"while" => |w| {
+            if (condMutates(w.cond, name)) m.* = .code;
+            scanMut(w.body, name, m);
+        },
+        .@"for" => |f| scanMut(f.body, name, m),
+        .match => |mm| {
+            if (exprMutates(mm.value, name)) m.* = .code;
+            for (mm.cases) |cs| scanMut(cs.body, name, m);
+        },
+        else => {},
+    };
+}
+
+// ---- crossing to C (`extern` declarations and `kind = lib`) ------------------------
+
+pub const CKind = enum { void, int, float, bool, str, @"enum", handle, @"struct" };
+
+/// How a value of the Yum type `t` crosses to C, or null if it can't (lists,
+/// `?T`, `!T`, unions, structs holding any of those or a `str`).
+pub fn cKind(file: File, t: []const u8) ?CKind {
+    if (t.len == 0 or t[0] == '!' or t[0] == '?' or t[0] == '[') return null;
+    if (u.eql(t, "void")) return .void;
+    if (isInt(t)) return .int;
+    if (u.eql(t, "float")) return .float;
+    if (u.eql(t, "bool")) return .bool;
+    if (u.eql(t, "str")) return .str;
+    const td = findType(file, t) orelse return null;
+    return switch (td.kind) {
+        .@"enum" => .@"enum",
+        .@"opaque" => if (td.is_extern) .handle else null,
+        .@"union" => null,
+        .@"struct" => if (cStruct(file, td.*)) .@"struct" else null,
+    };
+}
+
+/// Can this struct be laid out as a C struct? Every field must cross by value.
+pub fn cStruct(file: File, td: TypeDecl) bool {
+    for (td.fields) |f| {
+        const k = cKind(file, f.ty orelse return false) orelse return false;
+        if (k == .str or k == .void) return false;
+    }
+    return td.fields.len > 0;
 }

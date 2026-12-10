@@ -1,0 +1,81 @@
+// A library for C programs. `kind = lib` in .yumconfig makes yumc export
+// every function whose types have a C form, and write rules.h for them.
+// Build it, then: cc -Izig-out/include host.c zig-out/lib/librules.a -o host
+// A law may range over an enum: every value is tried. No `|` lines: no cost.
+
+enum Terrain { plain, forest, hill }
+
+struct Hex {
+    int q
+    int r
+}
+
+struct Tile {
+    Hex at
+    Terrain terrain
+    i32 height
+}
+
+int total | how many times a cost was asked for
+
+int move_cost(Terrain t, i32 height) {
+    law move_cost(t, height) >= 1 given height >= 0 && height < 100;
+    total += 1;
+    base := 1;
+    match t {
+        plain {
+            base = 1;
+        }
+        forest {
+            base = 2;
+        }
+        hill {
+            base = 3;
+        }
+    }
+    base + int(height);
+}
+
+int hex_distance(Hex a, Hex b) {
+    dq := a.q - b.q;
+    dr := a.r - b.r;
+    (abs(dq) + abs(dr) + abs(dq + dr)) / 2;
+}
+
+Tile raise(Tile t, i32 by) {
+    Tile{ at: t.at, terrain: t.terrain, height: t.height + by };
+}
+
+bool is_long(str name) {
+    name.len > 5;
+}
+
+str terrain_name(Terrain t) {
+    match t {
+        plain {
+            "plain";
+        }
+        forest {
+            "forest";
+        }
+        hill {
+            "hill";
+        }
+    }
+}
+
+int asked() {
+    total;
+}
+
+!void save_note(str path) {
+    write_file(path, "saved by yum\n");
+}
+
+[int] costs(int n) {
+    [int] out = [];
+    for i in n {
+        append(out, i);
+    }
+    out;
+}

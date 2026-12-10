@@ -1,10 +1,15 @@
-# Yum language specification — v0.1
+# Yum language specification — v0.2
 
 Yum is a language for writing programs together with an AI. You write the
 **shape** of the program (functions, signatures, calls, returns, hard-coded
 code) and describe the rest in plain language. The compiler, `yumc`, turns
 that into code in a real target language, and keeps the description and the
 code tied together over time.
+
+v0.2 changed the syntax to be C-like and cheap in tokens (the source is what
+the AI reads, so fewer symbols and keywords is less to pay for). There is only
+the new syntax: `fn`, `let`, `const`, `var`, `<` and `name: Type` are gone,
+and `yumc` says what to write instead when it meets one.
 
 Design goals:
 
@@ -37,13 +42,22 @@ Design goals:
 ## 2. Lexical rules
 
 - Source is UTF-8. Indentation is not significant; braces are.
-- A statement ends at the end of its line. A trailing `;` is allowed and ignored.
+- A **code statement ends with `;`** and may run over as many lines as you
+  like (`print(` / `"a",` / `b` / `);`). A statement that opens a block ends
+  with `{` instead. A missing `;` is error E034 at the line where the statement
+  starts. Not statements, and so without `;`: `|`, `§` and `~` lines, `import`,
+  `struct`/`enum`/`union` bodies, `explicit { }` blocks and `law | prose`.
+  A description (`int days | how many`) ends with its line.
+- Before the AI sees anything, yumc's **precompiler** makes the source compact
+  (section 8.4): one line per statement, no indentation, no `;`, no comments, and
+  every block's braces numbered with their depth (`{2` ... `}2`). You write for people; the AI reads the compact form.
 - `//` starts a comment when it is at the start of a line or preceded by
-  whitespace, and is not inside a string. Comments are not sent to the AI and
-  do not affect hashing.
+  whitespace, and is not inside a string. `/* ... */` is a block comment (it
+  may span lines and is not nested). Comments are not sent to the AI and do
+  not affect hashing.
 - Identifiers: `[A-Za-z_][A-Za-z0-9_]*`.
-- Literals: strings `"..."` (with `\"` and `\\` escapes), integers `42`,
-  floats `1.5`, booleans `true` / `false`.
+- Literals: strings `"..."` (with `\"`, `\\`, `\n` and `\t` escapes),
+  integers `42`, floats `1.5`, booleans `true` / `false`.
 - Inside `explicit { ... }` nothing is interpreted: the text is copied as-is
   up to the matching `}` (braces inside strings and comments of the block are
   counted, so keep them balanced).
@@ -52,73 +66,98 @@ Design goals:
 
 ```ebnf
 file      = { item } ;
-item      = import | fn | let | const | struct | enum | union | opaque | attr ;
+item      = import | fn | global | const | struct | enum | union | opaque | attr ;
 
-fn        = "fn" IDENT "(" [ param { "," param } ] ")" [ "->" type ] block ;
-param     = IDENT ":" type ;
-type      = [ "!" ] ( "str" | "int" | "float" | "bool" | "void" | "never"
-                    | "[" type "]" | IDENT ) ;
+fn        = [ type ] IDENT [ "(" [ param { "," param } ] ")" ] block ;
+param     = [ type ] IDENT ;                   (* no type: taken from the calls *)
+type      = [ "!" ] ( "str" | "int" | "i8" | "i16" | "i32" | "i64"
+                    | "u8" | "u16" | "u32" | "u64" | "float" | "bool"
+                    | "void" | "never" | "?" | "[" type "]" | IDENT ) ;
 
-import    = "import" ( STRING | IDENT ) ;      (* IDENT means IDENT.yum *)
-let       = "let" IDENT ":" type [ "=" expr ] [ "|" TEXT ] ;
-const     = "const" IDENT ":" type "=" expr ;
-struct    = "struct" IDENT "{" { IDENT ":" type [ "=" expr ] [ "|" TEXT ] } "}" ;
+import    = "import" ( STRING | PATH | IDENT ) ;  (* `import abc.yum`, `import "lib/abc.yum"`, `import abc` (= abc.yum) *)
+global    = type IDENT [ "=" [ expr ] ] [ "|" TEXT ] ;
+const     = [ type ] IDENT "::" expr ;
+struct    = "struct" IDENT "{" { type IDENT [ "=" expr ] [ "|" TEXT ] } "}" ;
 enum      = "enum" IDENT "{" { IDENT [ "|" TEXT ] } "}" ;
-union     = "union" IDENT "{" { IDENT [ ":" type ] [ "|" TEXT ] } "}" ;
+union     = "union" IDENT "{" { [ type ] IDENT [ "|" TEXT ] } "}" ;
 opaque    = "type" IDENT [ "|" TEXT ] ;
 (* items in { } are separated by new lines or commas *)
 
 block     = "{" { stmt } "}" ;
-stmt      = intent | if | while | for | "break" | "continue" | match | explicit | ret | bind | var | assign | call | attr | law ;
+stmt      = intent | if | while | for | "break" | "continue" | match | explicit
+          | "return" ";" | bind | assign | step | call | value | attr | law | hint ;
 
-intent    = "|" TEXT [ "{" { stmt } "}" ] | "|" "{" { prose } "}" ;
-prose     = attr | explicit | TEXT [ "{" { prose } "}" ] ;
+intent    = "|" TEXT [ "{" { stmt } "}" ] | "|" "(" TEXT-over-lines ")" [ "{" { stmt } "}" ]
+          | "|" "{" { prose } "}" ;
+prose     = attr | explicit | TEXT [ "{" { prose } "}" ] | "(" TEXT-over-lines ")" ;
 explicit  = "explicit" [ IDENT ] "{" RAW "}" ;
-ret       = "<" [ expr ] ;
-bind      = ( IDENT [ ":" type ] | "_" ) "=" expr ;
-var       = "var" IDENT [ ":" type ] "=" expr ;
+value     = expr ;                             (* a value alone on a line returns it *)
+bind      = IDENT ":=" expr | [ type ] IDENT ( "=" | "::" ) expr | "_" "=" expr ;
 assign    = path ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr ;
+step      = path ( "++" | "--" ) ;
 path      = IDENT { "." IDENT | "[" expr "]" } ;
 match     = "match" expr "{" { case } "}" ;
 case      = ( IDENT [ "(" IDENT ")" ] | "else" ) block ;
 call      = IDENT "(" [ expr { "," expr } ] ")" ;
-attr      = "~" IDENT ":" TEXT ;
+attr      = "~" IDENT [ ":" ] TEXT ;
 law       = "law" ( expr [ "given" expr ] | "|" TEXT ) ;
 
-if        = "if" cond block { "else" "if" cond block } [ "else" block ] ;
+if        = "if" cond block { "else" "if" cond block } [ "else" block ] [ "unless" cond ] ;
 cond      = expr | "|" TEXT ;
 while     = "while" cond block ;
-for       = "for" ( IDENT | "_" ) "in" ( expr | expr ".." expr ) block ;
+for       = "for" ( expr | IDENT "in" ( expr | expr ".." expr ) ) block ;
 
-expr      = or ;
-or        = and { "or" and } ;
-and       = cmp { "and" cmp } ;
-cmp       = sum [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) sum ] ;
+expr      = implies ;
+implies   = or { "=>" or } ;
+or        = and { ( "or" | "||" ) and } ;
+and       = cmp { ( "and" | "&&" ) cmp } ;
+cmp       = bxor [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) bxor ] ;
+bxor      = band { "^" band } ;
+band      = shift { "&" shift } ;
+shift     = sum { ( "<<" | ">>" ) sum } ;
 sum       = term { ( "+" | "-" ) term } ;
 term      = unary { ( "*" | "/" | "%" ) unary } ;
-unary     = ( "not" | "-" ) unary | primary ;
+unary     = ( "not" | "!" | "-" ) unary | primary ;
 primary   = atom { "." IDENT [ "(" expr ")" ] | "[" expr "]" } ;
 atom      = STRING | INT | FLOAT | "true" | "false" | IDENT | call
           | IDENT "{" [ IDENT ":" expr { "," IDENT ":" expr } ] "}"   (* struct literal *)
           | "[" [ expr { "," expr } ] "]" | "(" expr ")" ;
 ```
 
+Every `stmt` that is not a `|`, `§`, `~`, `explicit` or `law |` line, and does
+not open a block, ends with `;` (it may span several lines; see section 2).
+`hint = "§" ( TEXT | "(" TEXT-over-lines ")" )` is also a `stmt`.
+
 `TEXT` runs to the end of the line (minus a trailing comment, `;` or `{`).
-`else` goes on the same line as the closing brace: `} else {`, `} else if x {`.
+`else` and `unless` go on the same line as the closing brace: `} else {`,
+`} else if x {`, `} unless y`.
+
+The old keywords are errors with a hint: `fn name(a: T) -> R {` is now
+`R name(T a) {`, `let x: T = v` is `T x = v`, `const X: T = v` is `T X :: v`,
+`var x = v` is `x := v`, and `< v` is just `v`.
 
 ## 4. Items
 
 ### 4.1 Functions
 
 ```yum
-fn test_print(text: str) -> bool {
+bool test_print(str text) {
     ...
 }
+
+grow(plants, weeks) { ... }     // no types: taken from the calls
+main { ... }                    // no parameters: the () may be left out
 ```
 
-The name, parameters and return type are fixed: the AI must generate exactly
-this signature (mapped to the target's types, section 7). Without `->` the
-function returns nothing (`void`).
+The return type comes first and is left out when nothing is returned
+(`void`). The name, parameter types and return type are fixed: the AI must
+generate exactly this signature (mapped to the target's types, section 7).
+
+A parameter without a type (or written `? name`) is **any type**, like `auto`
+in C++: yumc works out its type from the calls (the arguments it is given), so
+the source says less and still compiles to a fully typed program. All calls
+must agree: `int` fits a specific integer type like `u32`, but two different
+types, or no call at all, is an error (E033) with the fix.
 
 Special return types:
 
@@ -127,25 +166,102 @@ Special return types:
 - `!T` — the function can fail. Targets with error handling (Zig `!T`, Rust
   `Result`) use it; others map it as best they can.
 
-`fn main()` is the program's entry point.
-
-### 4.2 Globals: `let` and `const`
+**Optional values: `?T`, `null`, `orelse`.** `?T` is a `T` that may be missing.
+It works for variables, parameters, fields, constants and return types:
 
 ```yum
-const MAX_HP: int = 100
-let turns: int = 0          | how many turns have passed
-let best: Hero              | starts at the zero value
-let window: Window          | the fullscreen glfw window
+?int index_of([int] xs, int want) {
+    for i in 0..xs.len {
+        if xs[i] == want {
+            i;                        // a plain int fits where ?int is wanted
+        }
+    }
+    null;                             // nothing found
+}
+
+main {
+    xs := [4, 8, 15];
+    at := index_of(xs, 8);            // at is ?int
+    print(at orelse -1);              // 1, or -1 when there was none
+    if at == null {
+        print("not found");
+    }
+}
 ```
 
-- `let` declares a **global variable**: shared state any function can read
-  and assign (`turns += 1`, `turns = 0`). It always has a type. Its starting
-  value must be a constant; without one it starts at the type's zero value
-  (0, 0.0, false, "", `[]`, the first enum value, a struct of zero/default
-  fields).
-- `const` declares a **global constant**. Its value must be computable while
-  compiling: literals, other constants, enum values, struct literals and
-  operators, but no calls (E026). It can't be assigned (E024).
+- `null` fits any `?T`. It has no type of its own, so `x := null;` is an error
+  (E039): write `?int x = null;`.
+- `a orelse b` is `a` when it has a value, else `b`. `a` must be a `?T` (E038)
+  and `b` a `T`; the result is a plain `T`. If `b` is a `?T` itself the result
+  is `?T`, so `a orelse b orelse c` works as a chain.
+- A `?T` can't be used where a `T` is wanted, in arithmetic or in `print`: give
+  it a default with `orelse`. It is only compared with `null` (`x == null`,
+  `x != null`); to compare the value, write `(x orelse 0) == 3`.
+- `orelse` next to another operator needs parentheses (section 5.3c, E037).
+- `if name := maybe {` takes the value out: the branch runs when `maybe` (any
+  `?T` expression, evaluated once) has a value, and `name` is that value, a
+  plain `T`, inside the branch only. It can't be assigned (E024); `else`,
+  `else if other := ...` and `unless` work as on any `if`:
+
+  ```yum
+  if at := index_of(xs, 8) {
+      print("found at", at);
+  } else if n := to_int(word) {
+      print("a number:", n);
+  } else {
+      print("neither");
+  }
+  ```
+
+  On something that is never null it is an error (E038); when the value is not
+  used, write `if maybe != null {` instead (E013).
+- `while name := maybe {` is the loop of the same kind: `maybe` is asked again
+  before every turn, and the loop ends the first time it is `null`:
+
+  ```yum
+  while at := find(text, ",") {
+      text = slice(text, at + 1, len(text));
+  }
+  ```
+- A `[?T]` list can be declared, but a list literal can't mix `null` and values yet.
+
+`main` is the program's entry point. The system calls it, not the program, so
+its shape is fixed (E035): no parameters, or one that receives the
+**command-line arguments**:
+
+```yum
+main(args) {                 // the same as main([str] args)
+    for who in args {
+        print("Hello,", who);
+    }
+}
+```
+
+`args` is a `[str]` holding the arguments after the program's own name, so
+`len(args)` is 0 when none were given. It is an ordinary parameter: it must be
+used (E013) and can't be assigned. `main` returns nothing (or `never`, `!void`).
+Pass arguments with `yumc run -- Ada Linus` (everything after `--` goes to the
+program).
+
+### 4.2 Globals and constants
+
+```yum
+MAX_HP :: 100
+int turns = 0               | how many turns have passed
+Hero best                   | starts at the zero value
+Window window               | the fullscreen glfw window
+int days = | how many days  // same as `int days | how many days`
+```
+
+- `Type name [= value]` declares a **global variable**: shared state any
+  function can read and assign (`turns++`, `turns = 0`). It always has a type.
+  Its starting value must be a constant; without one it starts at the type's
+  zero value (0, 0.0, false, "", `[]`, the first enum value, a struct of
+  zero/default fields).
+- `NAME :: value` declares a **global constant**; `Type NAME :: value` also
+  gives its type. Its value must be computable while compiling: literals,
+  other constants, enum values, struct literals and operators, but no calls
+  (E026). It can't be assigned (E024).
 - The optional `|` text describes the global for readers and the AI.
 
 ### 4.3 Types: `struct`, `enum`, `union`, `type`
@@ -154,16 +270,16 @@ let window: Window          | the fullscreen glfw window
 enum Class { warrior, mage, rogue }
 
 struct Hero {
-    name: str
-    class: Class
-    hp: int = MAX_HP        | defaults must be constants
-    gold: int = 0
-    bag: [Item]             | lists start empty
+    str name
+    Class class
+    int hp = MAX_HP         | defaults must be constants
+    int gold = 0
+    [Item] bag              | lists start empty
 }
 
 union Loot {
-    coins: int
-    potion: int             | heals this much
+    int coins
+    int potion              | heals this much
     nothing                 | a variant without a value
 }
 
@@ -171,7 +287,7 @@ type Window | the glfw window handle (a pointer)
 ```
 
 Items go on separate lines or are separated by commas, so short types fit on
-one line. A field may carry a `|` description.
+one line (`struct Rect { int w, int h }`). A field may carry a `|` description.
 
 - A **struct** groups named, typed fields. Fields with a default may be left
   out when making one: `Hero{ name: "Ayla", class: Class.rogue }`. Every other
@@ -191,7 +307,8 @@ Types are compiled by yumc itself (section 8.3), never by the AI.
 ### 4.5 Several files: `import`
 
 ```yum
-import "lib/shapes.yum"   // a path relative to this file
+import abc.yum             // a path relative to this file, no quotes
+import "lib/shapes.yum"   // the same with quotes (needed for spaces)
 import mathx              // short for "mathx.yum" next to this file
 ```
 
@@ -213,9 +330,50 @@ import mathx              // short for "mathx.yum" next to this file
 
 A `~` attribute at the top level applies to every function in the file.
 
+### 4.6 C code: `extern`
+
+Yum code can call C, and C can call Yum (section 9.1). Both need
+`target = zig` or `target = c`.
+
+
+```yum
+extern type Counter;                         // a pointer to C's `Counter`
+extern int hex_distance(int q1, int r1, int q2, int r2);
+extern str greet(str name);
+extern Counter counter_new(int start);
+extern counter_add(Counter c, int n);        // returns nothing
+```
+
+- `extern ReturnType name(Type param, ...);` declares a C function. It is
+  called like any other function, and type-checked like one.
+- The C side comes from `.yumconfig`: `c_headers` (your headers), `c_include`
+  (where they are), `c_sources` (C files compiled into the program), or a
+  library in `deps`. Without any of these an `extern` is E040.
+- You write Yum types; yumc converts each value to whatever the header really
+  uses. `extern int f(int n)` fits a C `int`, `long`, `size_t` or `uint8_t`
+  alike (a value that doesn't fit stops the program in a debug build). A
+  declaration that the header contradicts, such as a wrong parameter count,
+  is a build error.
+
+  | Yum | C |
+  |---|---|
+  | `int`, `i8`..`u64` | any integer type |
+  | `float` | `float`, `double` |
+  | `bool` | `bool`, or an integer (0 is false) |
+  | `str` | `const char *` (copied to end in 0 on the way in; NULL comes back as `""`) |
+  | an `enum` | an integer or a C enum with the same order of values |
+  | an `extern type` | a pointer to the C type of that name (needs a `typedef`) |
+
+  Lists, `?T`, `!T`, unions and Yum structs don't cross (E040).
+- `extern type Name;` values can only be passed around: C made them and C
+  reads them.
+- A `law` can call an `extern` function, so Yum can property-test C code.
+- For the zig target an `extern` function compiles to a small wrapper, with
+  no AI. Prose lines can use the same C code as `c.name(...)`.
+
 ## 5. Statements
 
-Statements run in the order written.
+Statements run in the order written. Code statements end with `;`.
 
 ### 5.1 `|` intent
 
@@ -229,7 +387,7 @@ Statements run in the order written.
 Plain language the AI turns into code. An intent line followed by `{` owns
 the nested statements, which run inside it (a loop body, a branch, a scope).
 
-Wrap a name in backticks to point at a parameter, `let` or function. The
+Wrap a name in backticks to point at a parameter, variable or function. The
 compiler checks that it exists (E010), and the AI is told it is a real
 reference, not a word.
 
@@ -248,10 +406,20 @@ don't have to repeat the bar:
 }
 ```
 
-Inside a prose block, `~ key: value` and `explicit { }` keep their meaning, a
-leading `|` is allowed, and everything else is prose. The block is exactly the
-same as writing `|` in front of each line: same canonical text, same hash, so
-switching between the two styles never triggers regeneration.
+Inside a prose block, `~ key: value`, `§ text` and `explicit { }` keep their
+meaning, a leading `|` is allowed, and everything else is prose. The block is
+exactly the same as writing `|` in front of each line: same canonical text,
+same hash, so switching between the two styles never triggers regeneration.
+
+**Long prose.** `| (` ... `)` is **one** prompt written over several lines.
+The lines are joined with spaces, so a long request can be laid out freely:
+
+```yum
+| (
+    then write a two-line poem about the garden
+    that mentions how many days it has been growing
+)
+```
 
 **Spelling.** Prose is spell-checked (W110). A word gets a warning only if it
 is unknown and one letter away from a known word (`pritn` → `print`,
@@ -259,6 +427,23 @@ is unknown and one letter away from a known word (`pritn` → `print`,
 built-in list, every identifier in the file (`greeting_count` adds `greeting`
 and `count`), their inflections, and the `words` key in `.yumconfig`. Fixing a
 typo afterwards is a cosmetic change and costs no tokens (section 8.2).
+
+### 5.1b `§` hint
+
+```yum
+§ the poem below goes in a text box, no longer than 40 characters per line
+§ (
+    this can also run over several lines
+)
+```
+
+A hint is a **note to the AI at that spot**, a "by the way". Unlike a `|`
+line it is not a step: it asks for no code of its own and creates no hole. The
+AI is told to take it into account when it writes the holes around it. It goes
+inside a function (top-level `§` is an error), is spell-checked and its
+backticked names are checked like prose, and it is part of the function's
+hash: changing it regenerates the function (a cosmetic edit does not, as for
+`|`). A hint never overrides `explicit`, `|` or the compiled code.
 
 ### 5.2 `explicit` code
 
@@ -275,20 +460,34 @@ Target-language code that must appear in the output exactly as written. The
 compiler (not the AI) copies it into the generated code, so the AI cannot
 change it. If a language tag is given and it is not the configured target,
 compilation fails (E009). Untagged blocks are assumed to be in the target
-language.
+language. Inside the block nothing is parsed, so its own `;` and braces are
+left alone.
 
 The AI must make the surrounding code fit the block. Example: Zig parameters
 are constant, so for `text = "asdf";` the generated function copies the
 parameter into a variable named `text` first.
 
-### 5.3 `<` return
+### 5.3 Return
 
-`< expr` returns a value; a bare `<` returns nothing.
+A **value alone on a line** returns it; `return;` alone returns early from a
+function without a value:
+
+```yum
+int clamp(int x, int lo, int hi) {
+    if x < lo {
+        lo;                  // returns lo
+    }
+    x;                       // returns x
+}
+```
+
+A call alone on a line also returns, when the function returns a value and the
+call gives one of that type. Then it is a return, not an ignored value (E012).
 
 - A value in a function without a return type is an error (E004).
-- A function with a return type must return a value (E005).
-- The value must match the declared type (E006): `< true` in `-> int` fails.
-- Statements after `<` in the same block are unreachable (W105).
+- A function with a return type must return a value on every path (E005).
+- The value must match the declared type (E006).
+- Statements after a return in the same block are unreachable (W105).
 
 ### 5.3b `if`
 
@@ -296,37 +495,60 @@ parameter into a variable named `text` first.
 if hp <= 0 {
     | play the death animation
 } else if | the player is standing in lava {
-    hp = hp - 5
+    hp -= 5;
 } else {
     | regenerate a little health
-}
+} unless | the player is invincible
 ```
 
 Real control flow, generated as an if statement with exactly these
 branches. A condition is either:
 
 - an **expression**, which is checked and must be `bool` (E014): `if ok`,
-  `if hp > 0 and not paused`; or
+  `if hp > 0 && !paused`; or
 - **`| prose`**, which the AI turns into a condition: `if | the player is
   dead {`. Backticked names in it are checked (E010).
 
-Each branch is its own scope: a local bound inside it is gone after the
-closing brace. `else` goes on the same line as the closing brace.
+`unless` after the last brace skips the **whole** `if` section when its
+condition is true. Each branch is its own scope: a local bound inside it is
+gone after the closing brace. `else` and `unless` go on the same line as the
+closing brace.
 
 ### 5.3c Operators
 
 | Precedence | Operators | Operand types | Result |
 |---|---|---|---|
-| lowest | `or` | bool | bool |
-| | `and` | bool | bool |
-| | `==` `!=` | same type | bool |
-| | `<` `<=` `>` `>=` | numbers | bool |
+| lowest | `=>` (implies, laws) | bool | bool |
+| | `orelse` | `?T`, then a `T` | `T` |
+| | `or` `\|\|` | bool | bool |
+| | `and` `&&` | bool | bool |
+| | `==` `!=` `<` `<=` `>` `>=` | same type / numbers | bool |
+| | `^` | integers | integer |
+| | `&` | integers | integer |
+| | `<<` `>>` | integers | integer |
 | | `+` `-` | numbers | int, or float if either side is float |
 | | `*` `/` `%` | numbers | int, or float if either side is float |
-| highest | `not`, unary `-` | bool / number | same |
+| highest | `not` `!`, unary `-` | bool / number | same |
 
-Parentheses group. Comparisons don't chain (`a < b < c` is an error: write
-`a < b and b < c`). There are no implicit conversions besides int → float, so
+`and`/`&&`, `or`/`||` and `not`/`!` are the same operators, so use the
+shorter one. Comparing is always `==`; a single `=` is an assignment, and
+**assigning where a value is expected is an error (E036)**: `if x = 3`,
+`if x := 3`, `while i += 1` and `if n++ > 2` are all rejected, and a change
+goes on a line of its own. `|` is **not** a bit operator (it starts prose).
+Parentheses group.
+
+**Partial precedence** (as in Zig): arithmetic (`*` `/` `%` over `+` `-`),
+comparisons, and `and` over `or` keep the order in the table, but a few mixes
+have no order worth remembering and **need parentheses** (E037):
+
+- a bit operator (`&` `^` `<<` `>>`) next to another operator that isn't
+  `and`/`or`: `a & b == c`, `1 << n - 1`. Write `(a & b) == c`, `(1 << n) - 1`.
+- `orelse` next to any other operator: `x orelse y == z`. Write
+  `(x orelse y) == z` or `x orelse (y == z)`.
+
+The same operator repeated is fine (`a & b & c`, `x orelse y orelse z`).
+Comparisons don't chain (`a < b < c` is an error: write
+`a < b && b < c`). There are no implicit conversions besides int → float, so
 `"hp: " + hp` is an error (E014): build text with a `|` line instead. Integer
 division truncates.
 
@@ -335,47 +557,49 @@ returns, `if` conditions and laws (`law clamp(x, lo, hi) >= lo`).
 
 ### 5.4 Calls
 
-`open_window()` is a direct call to a Yum function. It is guaranteed to
+`open_window();` is a direct call to a Yum function. It is guaranteed to
 happen, in this place, with these arguments. Unknown functions (E002), wrong
 argument counts (E003) and arguments of the wrong type (E014) are errors.
 
-A call to a function that returns a value can't stand alone: the value must
-be used or discarded on purpose (E012), as in Zig:
+A call to a function that returns a value can't stand alone unless it is the
+function's own return (section 5.3): the value must be used or discarded on
+purpose (E012), as in Zig:
 
 ```yum
-test_print("heisann")        // E012: the bool is ignored
-ok = test_print("heisann")   // bind it and use it below
-_ = test_print("heisann")    // or say you don't need it
+test_print("heisann");          // E012: the bool is ignored
+ok := test_print("heisann");    // bind it and use it below
+_ = test_print("heisann");      // or say you don't need it
 ```
 
 ### 5.4b Variables and bindings
 
 ```yum
-ok = test_print("heisann")        // immutable local, type inferred (bool)
-count: int = 3                    // immutable local, type written
-var hp = 40                       // a local that can change
-hp -= 5                           // assignment: = += -= *= /= %=
-var out = hero                    // a copy; fields can now be changed
-out.gold += 25
-turns += 1                        // a global `let`
-_ = test_print("again")           // discard a value
+ok := test_print("heisann");     // declares ok, type inferred (bool)
+int count = 3;                   // declares with the type written
+limit :: 10;                     // a constant (also: int limit :: 10)
+hp -= 5;                         // assignment: = += -= *= /= %=
+out := hero;                     // a copy; fields can now be changed
+out.gold += 25;
+turns++;                         // a global; also `--`
+_ = test_print("again");         // discard a value
 ```
 
-- `name = expr` binds an **immutable local**. `var name = expr` declares a
-  **mutable local** (a starting value is required). Both are visible to the
-  statements after them in the same block, including nested blocks. The type
-  is inferred, or written (`name: T = expr`) and checked.
-- Only `var`s, `let`s and their fields can be assigned (E024). Assigning a
-  plain binding or a parameter is an error with the fix (E007/E024): pass
-  values in and copy them with `var copy = param` to change them.
-- A `var` that is never changed is an error (E027), unless prose or explicit
-  code mentions it (they may change it).
+- `name := expr` declares a local and `Type name = expr` declares one with its
+  type written (and checked). `name :: expr` declares a **constant**: it can't
+  be assigned (E024). Locals are visible to the statements after them in the
+  same block, including nested blocks.
+- **Mutability is inferred.** There is no `var`: if the code assigns a local
+  it is mutable in the output, otherwise it is constant, and a name that only
+  prose or `explicit` code mentions is assumed mutable. There is no "never
+  changed" error.
+- Assigning a parameter or a constant is an error with the fix (E007/E024):
+  copy it first with `copy := param;`.
 - A local that is never used is an error (E013). It counts as used when code,
-  a backtick reference or a word in a `|` line, `law` or `explicit` block
-  mentions it.
-- Names can't be reused: not for another local, a parameter, a `const`, a
-  type or a function (E007). `name = expr` on a `let` assigns the global.
-- `_ = expr` evaluates and throws away the value. Binding the result of a
+  a backtick reference or a word in a `|` line, `§` hint, `law` or `explicit`
+  block mentions it.
+- Names can't be reused: not for another local, a parameter, a constant, a
+  type or a function (E007). Assigning a global changes the global.
+- `_ = expr;` evaluates and throws away the value. Binding the result of a
   function that returns nothing is an error (E015).
 
 ### 5.4c Strict typing
@@ -383,48 +607,117 @@ _ = test_print("again")           // discard a value
 Every value has one type, known at compile time, and Yum never converts
 silently:
 
-- Arguments must have exactly the parameter's type, return values the return
-  type, assigned values the variable's type (E014). Passing a variable passes
-  a copy of its value.
+- Arguments must have the parameter's type, return values the return type,
+  assigned values the variable's type (E014). Passing a variable passes a copy
+  of its value.
+- **`int` is "any integer"** (it compiles to `i64`) and adapts to a specific
+  integer type where it meets one: `u32 n = 3 + count` is fine when `count` is
+  `int`. The specific types are `i8 i16 i32 i64 u8 u16 u32 u64`. Two
+  *different* specific types never mix: `u8 + u32` is E014; convert one side
+  (`u8(big)`).
+- A parameter without a type is **any type**: its type is taken from the
+  calls. If calls disagree, or there is none to learn from, it is E033.
 - `int` and `float` don't mix: `speed * n` with `n: int` is an error with the
   fix: `speed * float(n)`. The only exception is an integer literal where a
-  float is expected (`x: float = 3`, `2 * speed`).
+  float is expected (`float x = 3`, `2 * speed`).
 - Built-in conversions: `float(int)`, `int(float)` (truncates), and
-  `len(str or list) -> int`.
+  `len(str or list) -> int`, also written `xs.len` / `name.len` (a struct
+  field called `len` is still a field).
 - Other builtins: `print(a, b, ...)` prints str, int, float, bool and enum
   values separated by spaces, then a new line; `append(list, value)` adds to
-  a list held in a `var` (E024 otherwise); `xs[i]` reads or assigns an item
-  (`i` must be `int`).
+  a list; `xs[i]` reads or assigns an item (`i` must be an integer);
+  `min(a, b)`, `max(a, b)`, `abs(x)` on numbers; `assert(cond)` stops the
+  program with a message when `cond` is false.
+- Lists. Also compiled by yumc, for any item type unless noted:
+
+  | builtin | does |
+  |---|---|
+  | `append(list, value)` | adds `value` at the end |
+  | `insert(list, i, value)` | puts `value` at position `i` (0 to `len(list)`); the items from there move up |
+  | `remove(list, i)` | takes out item `i`; the items after it move down |
+  | `pop(list)` | takes out the last item and gives it; the list must not be empty |
+  | `clear(list)` | empties the list |
+  | `reverse(list)` | turns the order around, in place |
+  | `sort(list)` | orders it, smallest first, in place: numbers by value, `str` byte by byte (so `"Z"` comes before `"a"`) |
+  | `contains(list, value)` | `bool`; items are numbers, `str`, `bool` or enum values |
+  | `find(list, value)` | `?int`: the position of the first item equal to `value`, or `null` |
+
+  Those that change the list need a list variable (or a field of one) that
+  may change (E024). A position outside the list stops the program.
+- Lists are values, like numbers and structs: `copy := xs;`, `hero.bag = found;`
+  and `append(rows, row);` each store a copy of the list, so changing one
+  never changes the other. Passing a list to a function copies nothing
+  (parameters can't be changed), and a function gives back its own local list
+  as it is.
+- Text. All of it is compiled by yumc (zig and c targets), so working with
+  strings costs no tokens:
+
+  | builtin | gives |
+  |---|---|
+  | `a + b` | the two `str` values joined. A number must be turned into text first: `"hp: " + str(hp)` |
+  | `str(x)` | what `print` shows for a number, bool or enum value |
+  | `contains(s, part)`, `starts_with(s, part)`, `ends_with(s, part)` | `bool` |
+  | `find(s, part)` | `?int`: where `part` first starts in `s`, or `null` |
+  | `slice(s, from, to)` | the characters from `from` up to, not including, `to`; positions outside the text are moved inside it |
+  | `split(s, sep)` | `[str]`: `split("a,b,,c", ",")` is `a`, `b`, the empty string, `c` |
+  | `join(parts, sep)` | `str`: the items of a `[str]` with `sep` between them |
+  | `trim(s)` | without spaces, tabs and line breaks at its ends |
+  | `upper(s)`, `lower(s)` | with a-z changed; other characters are kept |
+  | `replace(s, old, new)` | every `old` replaced by `new` |
+  | `repeat(s, n)` | `s` written `n` times |
+  | `to_int(s)`, `to_float(s)` | `?int` / `?float`: the number `s` spells, or `null` if it isn't one (`to_int(line) orelse 0`) |
+
+  Positions and `len` count bytes, so a letter like `ø` counts as two.
+- Files and folders (paths are `str`, relative to the working folder). Those
+  that can fail return `!T`, so their caller must too (E028):
+
+  | builtin | gives |
+  |---|---|
+  | `read_file(path)` | `!str`, the whole file |
+  | `write_file(path, text)` | `!void`; creates or replaces the file |
+  | `append_file(path, text)` | `!void`; creates the file if needed |
+  | `delete_file(path)` | `!void` |
+  | `file_exists(path)` | `bool`; also true for a folder |
+  | `list_folder(path)` | `![str]`, the entry names, sorted |
+  | `make_folder(path)` | `!void`; makes the folders above it too; fine if it exists |
+  | `delete_folder(path)` | `!void`; with everything in it |
+  | `open_file(path)`, `open_folder(path)` | `!void`; shows it in the system's default app |
+
+  A function of your own with the same name replaces the builtin. For the
+  zig and c targets yumc compiles these itself (the `builtins` section), so they
+  cost no tokens.
 - `==` and `!=` work on numbers, `bool`, `str` and enums. Structs, unions and
   lists can't be compared directly: compare fields, or `match`.
 - A function that calls one returning `!T` must itself return `!T` (E028);
   the compiled code passes the error on with `try`.
 - `[]` is an empty list; its element type comes from the declaration
-  (`var bag: [Item] = []`). `[1, 2, 3]` is a list of its items' type. List
-  fields of a struct start empty and may be left out of a struct literal.
+  (`[Item] bag = [];`). `[1, 2, 3]` is a list of its items' type. List
+  fields of a struct start empty and may be left out of a struct literal. So
+  may `?T` fields: they start as `null`.
+- Strings take `\n`, `\t`, `\"` and `\\`.
 
 ### 5.4e Loops: `while` and `for`
 
 ```yum
 while hp > 0 {          // any bool expression
-    hp -= 10
+    hp -= 10;
 }
-while true {            // until `break`
+while true {            // until `break`; `while {` means the same
     if done() {
-        break
+        break;
     }
 }
 while | the player hasn't quit {   // a prose condition: one hole for Claude
-    step()
+    step();
 }
 for item in bag {       // each item of a list
-    print(item)
+    print(item);
 }
 for i in 0..len(xs) {   // a range: 0, 1, ..., len(xs) - 1 (the end is excluded)
-    xs[i] = xs[i] * 2
+    xs[i] = xs[i] * 2;
 }
-for _ in 0..3 {         // only the repetition
-    print("again")
+for 3 {                 // only the repetition (the same as `for _ in 0..3`)
+    print("again");
 }
 ```
 
@@ -435,8 +728,9 @@ for _ in 0..3 {         // only the repetition
   `lo..hi` (E014 otherwise). The end of a range is computed once. A range
   that is empty by its literals, like `5..2`, is a warning (W115).
 - The loop variable is a new plain binding: it can't be assigned, must be
-  used (E013; write `_` if not), and can't reuse a name (E007).
-- `break` leaves the innermost loop and `continue` starts its next round;
+  used (E013; write `for n {` if you only need the repetition), and can't
+  reuse a name (E007).
+- `break;` leaves the innermost loop and `continue;` starts its next round;
   outside a loop they are errors (E031). Code after them in the same block
   never runs (W105). A `| text { }` block may be a loop, so they are allowed
   inside one.
@@ -448,10 +742,10 @@ for _ in 0..3 {         // only the repetition
 ```yum
 match loot {
     coins(n) {
-        out.gold += n
+        out.gold += n;
     }
     potion(amount) {
-        out = heal(out, amount)
+        out = heal(out, amount);
     }
     nothing {
         | print that the chest was empty
@@ -462,24 +756,27 @@ match loot {
 `match` picks the case for an enum or union value (E029 for other types).
 `variant(name)` binds a union variant's value. Every variant must have a case,
 or there must be an `else { }` as the last case (E023); a useless `else` is a
-warning (W114). Unknown and duplicate cases are errors (E022, E007).
+warning (W114). Unknown and duplicate cases are errors (E022, E007). A value
+alone on a line inside a case returns it, as everywhere else.
 
 ### 5.5 `~` attributes (moods)
 
 ```yum
-fn game() {
-    ~ style: 3D but like Diablo
+game {
+    ~ style 3D but like Diablo
     | make player
 }
 ```
 
-An attribute sets the **vibe, mood or style** of the code that follows it.
-It is not a step and not a literal instruction. It applies to the rest of
-the enclosing scope (file, function or intent block), and nested scopes
-inherit it. A nested attribute with the same key overrides the outer one.
+An attribute sets the **vibe, mood or style** of the code that follows it
+(the colon after the key is optional). It is not a step and not a literal
+instruction. It applies to the rest of the enclosing scope (file, function or
+intent block), and nested scopes inherit it. A nested attribute with the same
+key overrides the outer one.
 
-Priority when they conflict: `explicit` > `|` intent > `~` attribute. If the
-mood says "like Diablo" and an intent says "move with WASD", WASD wins.
+Priority when they conflict: `explicit` > `|` intent > `§` hint > `~`
+attribute. If the mood says "like Diablo" and an intent says "move with
+WASD", WASD wins.
 
 Changing an attribute regenerates its whole scope, because it can change
 every line in it.
@@ -487,9 +784,9 @@ every line in it.
 ### 5.6 `law`
 
 ```yum
-fn clamp(x: int, lo: int, hi: int) -> int {
-    law clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi
-    law lo <= x and x <= hi => clamp(x, lo, hi) == x
+int clamp(int x, int lo, int hi) {
+    law clamp(x, lo, hi) >= lo && clamp(x, lo, hi) <= hi given lo <= hi;
+    law lo <= x && x <= hi => clamp(x, lo, hi) == x;
     law | never allocates
     | limit `x` to the range `lo`..`hi`
 }
@@ -497,14 +794,16 @@ fn clamp(x: int, lo: int, hi: int) -> int {
 
 A law is a property the function must always satisfy, inspired by Bend and by
 "proof driven development". It holds **for every value** of the parameters it
-mentions, not only for the cases a test happens to try.
+mentions, not only for the cases a test happens to try. An expression law
+ends with `;` like any statement; a prose law (`law | ...`) is prose and ends
+with its line.
 
 - **Expression laws** are checked by yumc itself. It writes their tests into
   a compiler-owned `laws` section of the output and never sends them to the
   AI, so the AI can't make a law pass by weakening its test. Each law runs
-  over every combination of edge values of its parameters (0, ±1, limits,
-  empty strings, unicode, ...) and then 2,000 random samples from a fixed
-  seed. A failure prints the inputs that break it:
+  over every combination of edge values of its parameters (0, ±1, limits of
+  the parameter's type, empty strings, unicode, ...) and then 2,000 random
+  samples from a fixed seed. A failure prints the inputs that break it:
 
   ```
   LAW FAILED  hello.yum:6  in fn add
@@ -518,9 +817,10 @@ mentions, not only for the cases a test happens to try.
   rules out every input is **vacuous**: it checked nothing, and it fails.
 - `a => b` means "a implies b" (lowest precedence; allowed anywhere in an
   expression).
-- Laws range over parameters of type `int`, `float`, `bool` and `str` (E016
-  otherwise), and may use `let`s and call functions. Locals are not allowed
-  (E010): the law runs outside the function.
+- Laws range over parameters of type `int`, the sized integers, `float`,
+  `bool`, `str` and enums (E016 otherwise; every value of an enum is tried),
+  and may use globals and call functions.
+  Locals are not allowed (E010): the law runs outside the function.
 - **Prose laws** (`law | ...`) are turned into tests by the AI.
 
 `yumc build` runs the laws after every successful build (Zig:
@@ -540,25 +840,26 @@ Changing an expression law never needs the AI (section 8.2).
 | E002 | error | Call to an unknown function |
 | E003 | error | Wrong number of arguments |
 | E004 | error | Return value in a function without a return type |
-| E005 | error | Function with a return type has no `< value` |
+| E005 | error | Function with a return type doesn't return a value on every path |
 | E006 | error | Returned value doesn't match the declared type |
-| E007 | error | Duplicate function, parameter, local or `let`; reassigning a local or parameter |
+| E007 | error | Duplicate name (function, parameter, local, constant, type); reassigning a parameter |
 | E008 | error | Statement after a call to a `never` function |
 | E009 | error | `explicit` language tag doesn't match the target |
 | E010 | error | Backtick reference to an unknown name |
 | E011 | error | Empty `\|` line |
-| E012 | error | A returned value is ignored; bind it or discard it with `_ =` |
+| E012 | error | A returned value is ignored; bind it (`x := f();`) or discard it with `_ =` |
 | E013 | error | Unused parameter or local |
 | E014 | error | Type mismatch (argument, binding or assignment) |
 | E015 | error | Binding the result of a function that returns nothing |
-| E016 | error | A law ranges over a parameter whose type yumc can't generate (only int, float, bool, str) |
+| E016 | error | A law ranges over a parameter whose type yumc can't generate (only integers, float, bool, str, enums) |
+| E014 | error | (also) two different specific integer types mixed (`u8` and `u32`) |
 | W101 | warning | Filler word (stripped before sending to the AI) |
 | W102 | warning | Vague word (`stuff`, `things`, `somehow`, `etc`) |
-| W103 | warning | No `fn main()` |
-| W105 | warning | Statement after `<` |
+| W103 | warning | No `main` (not for `kind = lib`) |
+| W105 | warning | Statement after a return, `break` or `continue` |
 | W106 | warning | Attribute with no value |
 | W107 | warning | Statements after a call to a function that looks endless; consider `-> never` |
-| W108 | warning | `let` that is never used |
+| W108 | warning | Global that is never used |
 | W109 | warning | Discarding a literal (`_ = 42`) does nothing |
 | W110 | warning | Possible typo in prose (`pritn`: did you mean `print`?) |
 | E017 | error | The same `~` attribute set twice in one scope with different values |
@@ -570,13 +871,19 @@ Changing an expression law never needs the AI (section 8.2).
 | E021 | error | Unknown struct field, or a struct literal missing a field without a default |
 | E022 | error | Unknown enum value or union variant |
 | E023 | error | A `match` that doesn't handle every variant and has no `else` |
-| E024 | error | Assigning something that isn't a `var`, a `let` or a field of one |
+| E024 | error | Assigning a constant (`::`), a parameter or something that can't be assigned |
 | E025 | error | A struct that contains itself by value |
-| E026 | error | A `const`, default or `let` starting value that isn't a constant |
-| E027 | error | A `var` that is never changed |
+| E026 | error | A constant, default or global starting value that isn't a constant |
 | E028 | error | Calling a function that can fail from one that can't |
 | E029 | error | `match` on something that isn't an enum or union |
-| E030 | error | (no longer used: list literals with items are compiled) |
+| E033 | error | The type of a parameter without a type can't be worked out from the calls (none, or they disagree) |
+| E034 | error | A code statement doesn't end with `;` |
+| E035 | error | `main` with more than one parameter, a parameter that isn't `[str]`, or a return value |
+| E036 | error | An assignment (`=`, `:=`, `::`, `+=`, `++`, ...) inside a condition or value; compare with `==` |
+| E037 | error | Operators that need parentheses between them (`a & b == c`, `x orelse y == z`) |
+| E038 | error | `orelse` on something that can't be null (not a `?T`) |
+| E039 | error | `null` with no type to hold it (`x := null;`) |
+| E040 | error | An `extern` function with a type that can't cross to C, or with no C code named in `.yumconfig` |
 | E031 | error | `break` or `continue` outside a loop |
 | E032 | error | An imported file can't be read |
 | W114 | warning | A `match` `else` that can never run |
@@ -627,20 +934,24 @@ The target comes from `target` in `.yumconfig`. Default: `zig`.
 | Yum | zig | c | rust |
 |---|---|---|---|
 | `str` | `[]const u8` | `const char *` | `&str` / `String` |
-| `int` | `i64` | `long` | `i64` |
+| `int` | `i64` | `int64_t` | `i64` |
 | `float` | `f64` | `double` | `f64` |
 | `bool` | `bool` | `bool` | `bool` |
 | `void` | `void` | `void` | `()` |
 | `never` | `noreturn` | `_Noreturn void` | `!` |
-| `!T` | `!T` | `T` + error code | `Result<T, E>` |
-| `[T]` | `std.ArrayList(T)` | `T *` + length | `Vec<T>` |
+| `!T` | `!T` | `T`, with the error in `yum_err` | `Result<T, E>` |
+| `?T` | `?T` | `yum_opt_T { has, value }` | `Option<T>` |
+| `[T]` | `std.ArrayList(T)` | `yum_list_T { items, len, cap }` | `Vec<T>` |
 | `struct` | `struct` | `struct` | `struct` |
 | `enum` | `enum` | `enum` | `enum` |
 | `union` | `union(enum)` | tagged `union` | `enum` with data |
 
 For `zig`, `yumc` also writes `build.zig` itself (not the AI) from `deps`,
-so linking is deterministic. Other targets use the `build` / `run` commands
-from `.yumconfig`.
+so linking is deterministic. For `c` it runs the C compiler itself:
+`cc -std=gnu11 -fwrapv -O2 gen/main.c ... -o gen/main`, with `c_include`, `c_defines`,
+`c_sources` and `deps` from `.yumconfig` (`cc = clang` or `cc = zig cc` picks
+another compiler). Other targets use the `build` / `run` commands from
+`.yumconfig`.
 
 ## 8. Compilation
 
@@ -648,25 +959,26 @@ from `.yumconfig`.
 
 1. **Parse and check** (section 6). Errors stop the build.
 2. **Canonicalise.** Each function is re-printed without comments and with
-   filler words removed. This canonical text is what gets hashed and what the
-   AI sees, so editing a comment or deleting a filler word doesn't trigger
-   regeneration.
+   filler words removed, in the compact form of section 8.4. This canonical
+   text is what gets hashed and what the AI sees, so editing a comment,
+   re-wrapping a statement over more lines or deleting a filler word doesn't
+   trigger regeneration.
 3. **Hash.** A function's hash covers its canonical text, the attributes it
-   inherits, the signatures of the functions it calls, the `let`s, the
+   inherits, the signatures of the functions it calls, the globals, the
    target and the deps.
 4. **Diff against `yum.lock`.** Functions whose hash changed, new functions,
    and functions missing from the output are candidates. Each one goes through
    the cost checks in section 8.2; only what survives them is **dirty**. If
    nothing is dirty, the build skips the AI.
 5. **Generate.** The AI gets only what the dirty functions need: their
-   canonical source with line numbers, the other functions as signatures, the
+   canonical source (line numbers on prose lines only), the other functions as signatures, the
    current prelude, the dirty functions' old sections and the declarations of
    the others. It replies with only the dirty sections (and the prelude, if it
    must change). The output file is a list of sections:
 
    ```
    // yum:begin prelude
-   (imports, shared lets, shared types)
+   (imports, shared globals, shared types)
    // yum:end prelude
    // yum:begin fn NAME
    (the function, plus any helpers only it uses)
@@ -680,11 +992,28 @@ from `.yumconfig`.
    function's section and writes the original block between them. Missing
    markers are an error, which goes into a repair round.
 8. **Build, check laws, repair.** `yumc` runs the target's build and then the
-   laws. If either fails, the errors and the file go back to the AI, which
-   replies with only the sections it changes, up to `max_repairs` times.
-   Errors that are all inside the compiler-owned `laws` section never go to
-   the AI (that would be paying it to fix yumc's code). Explicit blocks are
-   re-enforced after every repair.
+   laws. If either fails, yumc first does everything that costs nothing, and
+   pays for a repair round only when the AI could actually fix the problem:
+   - **Nothing to fix, no call.** If the AI wrote nothing in the program (no
+     prose, no helpers, the default prelude), or the errors are all in code
+     yumc compiled itself or in the `laws` section, or your C headers don't
+     translate, yumc stops with the error. Paying the AI to fix code it can't
+     change is waste.
+   - **Free fixes.** Errors with one mechanical fix are fixed by yumc and the
+     build is run again. Zig: a `var` that never changes becomes `const`, an
+     unused local is discarded, a pointless discard is removed. C: a
+     standard header the compiler says is missing (`include <assert.h>`) is
+     added to the prelude. Only AI-written code is touched.
+   - **A focused round.** Otherwise the AI gets the errors (each with its
+     source line, without the build system's noise, first error first), the
+     sections of the functions the errors point at, the types in reach and
+     the signatures of everything else. Only the holes of those functions may
+     be replaced. It replies with only what it changes, up to `max_repairs`
+     times.
+   - **No repeats.** A repair that changes nothing, or gives the same code
+     again, ends the build: another round would fail the same way.
+
+   Explicit blocks are re-enforced after every repair.
 9. **Lock.** `yum.lock` records each function's hash, canonical text, the
    hash of its generated section, and its canonical text and context when the
    AI last generated it. Every section is also cached in `.yum/cache` by
@@ -720,7 +1049,33 @@ in order, cheapest first, and the AI is used only if all of them fail:
    `claude-haiku-5-5`) in a single call of a few hundred tokens, about
    $0.0002. It answers SAME or CHANGED per function. If it's unsure or the
    call fails, the answer is CHANGED.
-4. **Generate** (section 8, step 5) with the minimal context.
+4. **Route.** Holes don't all need the same model. A function whose open holes
+   are all **simple** goes to the `simple` model (default `claude-haiku-5-5`,
+   at low effort); every other function goes to `model`. A hole is simple when
+   it is a statement or a condition (not a block or a law) described in at
+   most 12 words. yumc decides this from the source alone: asking a model
+   would cost more than it saves. Three rules keep the routing from costing
+   money instead of saving it:
+   - Functions are never split over two models: their holes share a scope.
+   - The split is used only if its estimated price (input tokens and a rough
+     output size per hole, at each model's price) is lower than one call to
+     `model`. A second call repeats the instructions, and has to earn that back.
+   - With `deps` (C libraries) nothing counts as simple: a short line such as
+     "open a window" can still be hard.
+
+   If the build or a law then fails, the simple model gets one try at fixing
+   its own holes first. That try costs a fraction of a repair round on `model`
+   and doesn't count against `max_repairs`. After it, repairs go to `model`,
+   which may replace any hole. `simple = off` turns the routing off.
+   `yumc build --dry-run` shows each call and the estimated cost with and
+   without the split.
+5. **Cheap first try.** Most of what a call costs is the model's thinking,
+   not the code it writes (measured on `examples/prose`: about 230 tokens of
+   code in 1 500 output tokens at `effort = medium`). A wrong answer is
+   caught by the build, so the first attempt at a hole runs at
+   `first_effort` (default `low`) and only repairs get the full `effort`.
+   With `deps` the first attempt gets the full `effort` too.
+6. **Generate** (section 8, step 5) with the minimal context.
 
 The `claude-cli` backend replaces Claude Code's own system prompt with
 yumc's, which saves several thousand input tokens per call. The `api` backend
@@ -730,7 +1085,7 @@ its size, and sends nothing.
 Generated code marks the Yum line each piece came from with
 `// yum:L<n>` comments.
 
-### 8.3 Compile first, then Claude (zig target)
+### 8.3 Compile first, then Claude (zig and c targets)
 
 For the `zig` target, yumc is a traditional compiler first. It translates
 everything that is code itself, deterministically and for free:
@@ -739,7 +1094,8 @@ everything that is code itself, deterministically and for free:
 - every function signature;
 - bindings, `var`s, assignments, `if`, `match`, calls, returns, operators and
   `explicit` blocks;
-- expression laws, into the `laws` section (section 5.6).
+- expression laws, into the `laws` section (section 5.6);
+- the file builtins a program uses (`read_file`, ...), into a `builtins` section.
 
 Only prose is left for Claude, as **holes** in the compiled function:
 
@@ -780,8 +1136,48 @@ attempted (it would be paying the AI for a yumc bug). Errors the AI can fix
 from a hole, such as an unused variable, still go to it.
 
 Functions written whole by the AI before yumc compiled code are kept as they
-are until they change. Other targets still have the AI write whole functions
-(section 8, step 5).
+are until they change. Targets other than `zig` and `c` still have the AI
+write whole functions (section 8, step 5).
+
+### 8.3b The C backend
+
+`target = c` is compiled the same way: yumc writes the C for everything that
+is code, the AI fills only the `|` holes, filled holes are reused, and laws
+are tested. A program without prose costs nothing on either target, and gives
+the same output on both.
+
+How Yum looks in the C that yumc writes (`gen/main.c`, one file):
+
+| Yum | C |
+|---|---|
+| `int`, `i8`..`u64`, `float`, `bool`, `str` | `int64_t`, `int8_t`..`uint64_t`, `double`, `bool`, `const char *` |
+| `[T]` | `yum_list_T { T *items; int64_t len, cap; }`; `append` is `YUM_PUSH(list, value)` |
+| `?T` | `yum_opt_T { bool has; T value; }` |
+| `enum Color { red }` | `typedef enum { Color_red } Color;` and `Color_names[]` for `print` |
+| `union Loot { int coins; nothing }` | `struct Loot { int tag; union { int64_t coins; } as; }`, tags `Loot_coins`, `Loot_nothing` |
+| `match` | an `if` chain over the tag (so `break` in a case still leaves the loop) |
+| `!T` | the function returns a `T`; a failure sets `yum_err` and `yum_err_msg`. Every call that can fail is checked before its value is used, like Zig's `try`. A failed `main` prints the error and exits with 1. |
+| `xs[i]` | bounds-checked: an index outside the list stops the program and names the Yum line (`game.yum line 12: index 7 is outside a list of 3`); so do `pop` on an empty list and a failed `assert` |
+| `law` | a test program inside the same file, compiled with `-DYUM_TEST` to `gen/main_test` |
+| globals | file-scope variables; values C can't write as constants are set before `main` |
+
+- The sections come in the order C needs: the runtime (`builtins`, with the
+  standard headers), the `prelude` (your `c_headers` and what the AI adds),
+  `types` (also the prototypes, so functions may call each other in any
+  order), the functions, `exports`, `laws`.
+- Memory is never freed, as in the Zig backend: values live as long as the
+  program.
+- `extern` functions are called directly; the headers are `#include`d. If a
+  header has a type with the same name as a Yum type (an enum mirrored in
+  Yum), the Yum one is renamed in the C output, so the two don't collide.
+- `kind = lib` gives `gen/libNAME.a` and `gen/NAME.h`. `c_sources` are not put
+  in the library (the program that links it has them already); they are
+  compiled into the law tests.
+- `yumc run` starts `gen/main`; `yumc test` runs `gen/main_test`.
+- The file builtins use POSIX calls for folders.
+- Differences from the zig target: `print` writes to stdout (zig: stderr), and
+  integer overflow wraps around (yumc passes `-fwrapv`) instead of stopping the
+  program.
 
 ### Hand edits
 
@@ -790,20 +1186,130 @@ edited the output by hand. `yumc diff` reports it. The edit survives until
 the function is regenerated; to keep it for good, move it into an
 `explicit` block.
 
+### 8.4 The precompiler: what the AI actually reads
+
+yumc does a lot before any AI call, so it helps to think of it in two halves:
+the **precompiler** reshapes your source, and the compiler proper translates
+it. The precompiler, in this order:
+
+1. **Join.** Statements that run over several lines are joined into one line
+   (they end with `;`, so yumc knows where they stop). Line numbers still
+   count from your file.
+2. **Strip.** Comments (`//`, `/* */`) and filler words are removed. `|`
+   lines keep their text; spelling mistakes are only warned about.
+3. **Compact.** The `;` is dropped, since the line break already ends the
+   statement, and so is the indentation. Blocks keep their braces, but yumc
+   **numbers each pair with its depth**: `{1` ... `}1` for a function body,
+   `{2` ... `}2` for a block inside it, and so on. The numbers are added by
+   the precompiler, never by the AI, so the AI doesn't have to count braces:
+   a `}3` closes the nearest open `{3`. `explicit` blocks keep their plain
+   braces: that is target code, not Yum.
+4. **Number.** Only prose, `~` and law lines get a line number (`L12`), because
+   they are the only lines anything refers back to.
+5. **No double context.** The AI gets either the compact Yum or the compiled
+   skeleton of a function around its holes, not both.
+6. **Only the rules that apply.** The instructions say only what the call
+   contains: `block` holes, `law` holes, `§` hints, moods, lists, C
+   libraries, already filled holes (`// filled:`, which must not be done
+   again) and the clock are explained only when the call has one. The clock
+   rule is sent when the prose is about time (`today`, `now`, a weekday,
+   ...): it names the one way to read the time that this Zig has, which
+   saves a repair round.
+7. **Slice.** Like a linker, yumc sends only what the holes can reach: the
+   types named by the functions with holes (and the types their fields use),
+   and the signatures of functions whose name appears in that code or prose
+   (`open the window` reaches `open_window`). Everything else is listed by name
+   only, so the AI doesn't reuse a taken name. Globals and constants are
+   always sent: one line each.
+
+   **Prune.** Inside a function with holes, a block of compiled code (`if`,
+   a loop, a `match` case) of three lines or more that holds no hole to fill
+   is cut to its header and one `…` line. Nothing declared in it is visible
+   to a hole, and the AI can't change it. What a pruned block mentions is not
+   in reach either.
+
+   **Call tree.** Around each function with holes yumc sends a tree
+   `context` calls deep (`.yumconfig`, default 1):
+   - *down*, level 1: the signatures of the functions in reach, each with up
+     to two of its expression laws (what it promises). A function that only
+     gives one of a few fixed texts shows them (`// gives: "the Brave", "the
+     Wise"`), so the hole that prints its result knows what the words are.
+     Every further level adds the signatures of what the level before it
+     calls.
+   - *up*, level 1: the lines that call the function, at most three, as
+     `// called in main: n := grow(2, 3);`. They show the arguments it really
+     gets and what happens to its result. Every further level adds the lines
+     that call those callers. A caller that is shown whole anyway is skipped.
+
+   One level is the default because compiled code is fixed: to call a
+   function the AI needs its signature, not what it calls in turn. `context
+   = 0` sends names only; 2 or more helps when prose leans on how a helper
+   works.
+8. **Shorten.** A long compiled line is cut to what the AI can use: a
+   declaration keeps its name and type (`const chests: std.ArrayList(Loot) =
+   …;`), a print keeps its first arguments. Only the prompt is shortened,
+   never the output.
+9. **Short replies.** Output tokens cost several times more than input, so
+   the AI answers `#1`, then the code of hole 1, `#2`, and so on (`#` never
+   starts a line of Zig), instead of wrapping every hole in begin and end
+   markers. `#helpers NAME` and `#prelude` work the same way.
+
+So this, as you write it:
+
+```yum
+main {
+    n := grow(2, 3);       // a comment
+    print(
+        "plants:", n
+    );
+    § keep lines short
+    | draw a flower
+}
+```
+
+reaches the AI as:
+
+```
+main() {1
+n := grow(2, 3)
+print("plants:", n)
+§ keep lines short
+L6 | draw a flower
+}1
+```
+
+and with nesting, `if x {2` ... `}2 else {2` ... `}2`, `for n {2` ... `}2`,
+`match v {2` with its cases at `{3` ... `}3`.
+
+You get braces and semicolons for comfort and freedom of layout; the AI gets
+the cheapest form. Both forms hash the same, so changing the layout of your
+code never regenerates anything.
+
 ## 9. `.yumconfig`
+
 
 ```ini
 # key = value, one per line; # starts a comment
-target      = zig                 # default zig
+target      = zig                 # zig (default) or c: both compiled by yumc itself; other languages are written whole by the AI
 main        = idea.yum            # entry file (default: the only *.yum)
 out         = gen                 # output directory (default gen)
 deps        = glfw, gl            # system libraries the code may use
+kind        = exe                 # exe (default) or lib: a static library with a C header (9.1)
+prefix      = yum_                # lib: put before every exported C name
+c_headers   = board.h, hex.h      # your own C headers, for `extern` lines and prose (4.6)
+c_include   = src, src/engine     # folders the headers are looked up in
+c_sources   = src/hex.c           # C files compiled into the program
+c_defines   = DEBUG, LEVEL=2      # macros for the C code
+cc          = cc                  # target = c: the C compiler (cc, clang, `zig cc`, ...)
 backend     = claude-cli          # claude-cli (default) or api
-model       = claude-opus-5-5     # model for code generation
+model       = claude-sonnet-5-5   # model for code generation (default: sonnet, to save tokens)
 effort      = medium              # low | medium | high | xhigh | max (default medium)
+first_effort = low                # effort of the first attempt at a hole; repairs use `effort`; off = always `effort`
 triage      = claude-haiku-5-5    # cheap model for "is this rewording a change?"; off = always regenerate
+simple      = claude-haiku-5-5    # cheap model that fills the simple prose holes; off = `model` fills them all
 contradictions = stop             # stop | warn | off: cheap contradiction check before generating
 max_repairs = 3                   # build-fix rounds before giving up
+context = 1                       # calls of context around a function with holes (0 = names only)
 filler      = honestly, anyway    # extra filler words
 words       = voxel, roguelite    # extra words the spelling check accepts
 build       = zig build           # build command (default per target)
@@ -817,17 +1323,99 @@ Backends:
 - `api` calls the Claude API over HTTPS. It needs `ANTHROPIC_API_KEY` (or
   `ANTHROPIC_AUTH_TOKEN`).
 
+### 9.1 A library for C programs: `kind = lib`
+
+```
+kind   = lib        # default: exe
+prefix = yum_       # optional: put before every C name
+```
+
+`yumc build` then makes `zig-out/lib/lib<name>.a` (`<name>.lib` when the
+target is Windows) and `zig-out/include/<name>.h`, where `<name>` is the main
+file's name. No `main` is needed. A C program uses it like any library:
+
+```sh
+cc -Izig-out/include host.c zig-out/lib/librules.a -o host
+```
+
+- Every function whose parameters and return type have a C form is exported:
+  numbers (`int` is `int64_t`), `float` (`double`), `bool`, `str`
+  (`const char *`), enums, `extern type` pointers, and structs whose fields
+  are all of those except `str`. Such structs and all enums get C's layout
+  and appear in the header.
+- `!void` becomes `bool`: false if it failed. Other `!T`, `?T`, lists and
+  unions have no C form: the function still works from Yum, and the header
+  lists it under "Not callable from C" with the reason.
+- A `str` given back to C is a copy that is never freed. Globals are not
+  exported: give C a function that returns them.
+- `zig build -Dtarget=x86_64-windows-gnu` (or any other Zig target) builds
+  the library for another system. `yumc test` still checks the laws;
+  `yumc run` has nothing to run.
+
 ## 10. Commands
 
 | Command | Does |
 |---|---|
 | `yumc check [file]` | Parse and check; no AI. |
-| `yumc build [file]` | Check, regenerate dirty functions, build. `--force` regenerates everything; `--dry-run` prints the prompt instead of calling the AI. |
-| `yumc run [file]` | `build`, then run the program. |
+| `yumc build [file]` | Check, regenerate dirty functions, build. `--redo=NAME,...` fills the prose holes of those functions again, for when you do not like what the AI wrote (everything else is reused, so only they cost tokens). `--force` compiles everything and fills every hole again. `--dry-run` prints the prompt instead of calling the AI. |
+| `yumc run [file] [-- args]` | `build`, then run the program. What follows `--` is passed to it (`main(args)`). A crash is reported as a line of the Yum source (10.1). |
 | `yumc test [file]` | `build`, then run the laws as tests. |
 | `yumc diff [file]` | Show which functions changed since the last build, line by line, and any hand edits. |
 | `yumc adopt [file]` | Write `yum.lock` for an existing output file without calling the AI (marks everything clean). |
+| `yumc debug [file] [-- args]` | `build`, then open the program in gdb or lldb. With `target = c` breakpoints and steps are in Yum lines (10.2). |
+| `yumc fmt [file] [--check]` | Lay the file and what it imports out the usual way: four spaces per block, one more level for a statement that runs on, prose blocks indented, runs of empty lines made one, no space at line ends. Only white space changes, so nothing is compiled or sent to the AI because of it; yumc checks that the program means the same before it writes. `--check` changes nothing and fails if a file would change. |
+| `yumc def FILE:LINE:COL` | Where the name at that place is declared, as `path:line:col: text`. Functions, types, fields, enum values, constants, globals, parameters and locals, across imported files. No AI, no build. |
+| `yumc refs FILE:LINE:COL` | Every place that name is used, in the same format (a quickfix list). A local or a parameter is only looked for in its function; words in comments, strings and prose do not count. `editor/yum.lua` binds both to `gd` and `gr` in Neovim; `editor/syntax/yum.vim` colours Yum files. |
 
-## 11. Not in v0.1
+### 10.1 When the program crashes
 
-Namespaces per file (`mathx.clamp`); maps and dictionaries; generics; a formatter; mapping target errors back to Yum lines.
+A program that stops by itself (an index outside a list, a division by zero,
+`pop` on an empty list, a failed `assert`, an error that reaches `main`) says
+where that is in the Yum source, not in the generated code:
+
+```
+the program stopped: index out of bounds: index 7, len 3
+    at game.yum:2  (fn pick)
+    at game.yum:18  (fn main)
+```
+
+- **zig**: yumc tags the first line of every compiled statement with its Yum
+  line (`// L12` in `gen/main.zig`). `yumc run` starts the program itself and
+  reads its stderr: frames in the generated code are shown as Yum lines, with
+  the calls that led there, and frames inside Zig's own library are left out.
+  A crash inside a `|` hole is reported at the line of its prose. The tags are
+  cut from every prompt, so they cost no tokens. Started without yumc
+  (`./zig-out/bin/game`), the program prints Zig's own trace.
+- **c**: the checks are in the program, so it reports the line however it is
+  started: `game.yum line 2: index 7 is outside a list of 3`, and for an
+  error that reaches `main`, `game.yum line 16: error: can't read: save.txt`.
+  What the program printed before is flushed first, so nothing is lost when
+  its output goes to a file.
+
+### 10.2 Debugging
+
+`yumc debug [file] [-- args]` builds the program and opens it in `gdb` (or
+`lldb`).
+
+- **c**: yumc writes `gen/main.debug.c`, the generated C with a `#line` in
+  front of every statement, and compiles it with `-g -O0` to `gen/main_debug`.
+  The debugger then works in the Yum source: `break game.yum:12`, `next`,
+  `step`, `bt`, `print hero`, `info locals`. The code of a `|` hole is at the
+  line of its prose (one `next` runs the whole hole). Lists show as
+  `{items, len, cap}`, optionals as `{has, value}`; a name that C already uses
+  has a `_` at its end. The normal build (`gen/main`) is not touched.
+- **zig**: the debugger shows `gen/main.zig`; the `// L12` at the end of a
+  line is its Yum line. To step through Yum itself, build with `target = c`.
+
+### Missing build tools
+
+When the compiler needs a toolchain it can't find (`zig` for the zig target,
+`cargo`, `cc`, `go`, ...), it doesn't just fail. In a terminal it shows a menu:
+use another target that is installed, install the missing tool (with `winget`
+or `brew` when available), choose another language, or stop. A choice can be
+saved as `target = ...` in `.yumconfig`. Without a terminal (CI, pipes) it
+prints the same options as an error.
+
+## 11. Not yet
+
+Namespaces per file (`mathx.clamp`); maps and dictionaries; generics; stepping through Yum lines on the zig target.

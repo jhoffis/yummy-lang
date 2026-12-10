@@ -44,52 +44,50 @@ pub var turns: i64 = 0;
 // yum:compiled
 // yum:L25
 pub fn heal(h: Hero, amount: i64) Hero {
+    // law: heal(Hero{ name: "a", class: Class.mage, hp: 10 }, amount).hp <= MAX_HP given amount >= 0
     var out: Hero = h;
-    out.hp += amount;
-    if ((out.hp > MAX_HP)) {
-        out.hp = MAX_HP;
-    }
-    return out;
+    out.hp = @as(i64, @min((out.hp + amount), MAX_HP)); // L28
+    return out; // L29
 }
 // yum:end fn heal
 
 // yum:begin fn open_chest
 // yum:compiled
-// yum:L35
+// yum:L32
 pub fn open_chest(h: Hero, loot: Loot) Hero {
     var out: Hero = h;
-    switch (loot) {
+    switch (loot) { // L34
         .coins => |n| {
-            out.gold += n;
+            out.gold += n; // L36
         },
         .potion => |amount| {
-            out = heal(out, amount);
+            out = heal(out, amount); // L39
         },
         .item => |name| {
-            out.bag.append(std.heap.page_allocator, name) catch @panic("out of memory");
+            out.bag.append(std.heap.page_allocator, name) catch @panic("out of memory"); // L42
         },
         .nothing => {
-            std.debug.print("{s}\n", .{ "The chest is empty." });
+            std.debug.print("{s}\n", .{ "The chest is empty." }); // L45
         },
     }
-    turns += 1;
-    return out;
+    turns += 1; // L48
+    return out; // L49
 }
 // yum:end fn open_chest
 
 // yum:begin fn title
 // yum:compiled
-// yum:L55
+// yum:L52
 pub fn title(c_: Class) []const u8 {
-    switch (c_) {
+    switch (c_) { // L53
         .warrior => {
-            return "the Brave";
+            return "the Brave"; // L55
         },
         .mage => {
-            return "the Wise";
+            return "the Wise"; // L58
         },
         .rogue => {
-            return "the Quick";
+            return "the Quick"; // L61
         },
     }
 }
@@ -97,40 +95,33 @@ pub fn title(c_: Class) []const u8 {
 
 // yum:begin fn main
 // yum:compiled
-// yum:L69
+// yum:L66
 pub fn main() void {
     // ~ tone: dramatic fantasy narrator
     var hero: Hero = Hero{ .name = "Ayla", .class = Class.rogue, .hp = 40 };
     const chests: std.ArrayList(Loot) = yum_list1: { var yum_l1: std.ArrayList(Loot) = .empty; yum_l1.appendSlice(std.heap.page_allocator, &[_]Loot{ Loot{ .coins = 25 }, Loot{ .potion = 80 }, Loot{ .item = "rope" }, Loot{ .nothing = {} }, Loot{ .item = "lantern" } }) catch @panic("out of memory"); break :yum_list1 yum_l1; };
-    for (chests.items) |loot| {
-        hero = open_chest(hero, loot);
+    for (chests.items) |loot| { // L70
+        hero = open_chest(hero, loot); // L71
     }
-    std.debug.print("{s} {s} {s} {d} {s} {d} {s} {d} {s} {d}\n", .{ hero.name, title(hero.class), "hp:", hero.hp, "gold:", hero.gold, "items:", @as(i64, @intCast(hero.bag.items.len)), "chests:", turns });
-    // yum:hole L77 announce the hero's haul in one sentence, naming the items in `hero`'s bag
-    std.debug.print("Behold! {s} the {s} rises from the shadowed vaults, clutching {d} gleaming gold", .{ hero.name, title(hero.class), hero.gold });
+    std.debug.print("{s} {s} {s} {d} {s} {d} {s} {d} {s} {d}\n", .{ hero.name, title(hero.class), "hp:", hero.hp, "gold:", hero.gold, "items:", @as(i64, @intCast(hero.bag.items.len)), "chests:", turns }); // L73
+    // yum:hole L74 announce the hero's haul in one sentence, naming the items in hero's bag
+    std.debug.print("Behold! {s} {s} returns from the depths, bearing {d} gold and ", .{ hero.name, title(hero.class), hero.gold });
     if (hero.bag.items.len == 0) {
-        std.debug.print(", yet her bag holds no relic of legend.\n", .{});
+        std.debug.print("naught but tales of glory!\n", .{});
     } else {
-        std.debug.print(" and bearing ", .{});
-        const n = hero.bag.items.len;
         for (hero.bag.items, 0..) |item, i| {
             if (i > 0) {
-                if (i == n - 1) {
-                    if (n > 2) {
-                        std.debug.print(", and ", .{});
-                    } else {
-                        std.debug.print(" and ", .{});
-                    }
+                if (i == hero.bag.items.len - 1) {
+                    std.debug.print(" and ", .{});
                 } else {
                     std.debug.print(", ", .{});
                 }
             }
             std.debug.print("the {s}", .{item});
         }
-        std.debug.print(", treasures fit for the songs of ages!\n", .{});
+        std.debug.print("!\n", .{});
     }
     // yum:end hole
-    return;
 }
 // yum:end fn main
 
@@ -140,6 +131,22 @@ const yum_law = struct {
     const ints = [_]i64{ 0, 1, -1, 2, -2, 3, -3, 7, 10, -10, 100, -100, 255, 256, 1000, -1000, 65535, 1_000_000, -1_000_000 };
     const floats = [_]f64{ 0, 1, -1, 0.5, -0.5, 3.14159, 100, -100, 1e6, -1e6, 1e-9 };
     const bools = [_]bool{ false, true };
+    fn intsOf(comptime T: type) []const T {
+        const vals = comptime blk: {
+            var tmp: [ints.len]T = undefined;
+            var n: usize = 0;
+            for (ints) |v| if (std.math.cast(T, v)) |x| {
+                tmp[n] = x;
+                n += 1;
+            };
+            const out: [n]T = tmp[0..n].*;
+            break :blk out;
+        };
+        return &vals;
+    }
+    fn randInt(comptime T: type, r: std.Random) T {
+        return r.intRangeAtMost(T, @max(std.math.minInt(T), -1_000_000), @min(std.math.maxInt(T), 1_000_000));
+    }
     const strs = [_][]const u8{ "", "a", "A", "hello", "Hei verden", " leading", "trailing ", "\xc3\x86\xc3\x98\xc3\x85 \xc3\xa6\xc3\xb8\xc3\xa5", "line\nbreak", "a somewhat longer string with several words in it" };
 };
 
@@ -162,9 +169,9 @@ test "law types.yum:26 (heal): heal(Hero{{ name: \"a\", class: Class.mage, hp: 1
     }
     // random samples (fixed seed, so failures are reproducible)
     var yum_prng = std.Random.DefaultPrng.init(0x59554d);
-    const yum_r = yum_prng.random();
+    const yum_rng = yum_prng.random();
     for (0..2000) |_| {
-        const yum_amount: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
+        const yum_amount: i64 = yum_law.randInt(i64, yum_rng);
         if (try Check.run(yum_amount)) yum_checked += 1;
     }
     if (yum_checked == 0) {

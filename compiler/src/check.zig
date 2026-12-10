@@ -11,7 +11,7 @@ const spell = @import("spell.zig");
 const logic = @import("logic.zig");
 const Config = @import("config.zig").Config;
 
-/// A parameter or local binding visible at the current point.
+/// A parameter or local visible at the current point.
 const Local = struct {
     name: []const u8,
     ty: ?[]const u8,
@@ -19,14 +19,47 @@ const Local = struct {
     col: u32,
     is_param: bool,
     used: bool = false,
-    /// `var`: may be assigned again.
+    /// Declared with `:=` or `Type name = ...`: may be assigned again.
     mutable: bool = false,
-    /// Assigned after its declaration (only meaningful for `var`).
-    assigned: bool = false,
-    /// Mentioned in prose or explicit code, which may assign it.
-    in_prose: bool = false,
+    /// Declared with `::`.
+    is_const: bool = false,
     /// A `for` loop variable.
     is_loop: bool = false,
+    /// The value of `if name := maybe {`.
+    is_some: bool = false,
+};
+
+/// What one call says about the type of a parameter written without one.
+const Vote = struct {
+    f: []const u8,
+    idx: usize,
+    ty: []const u8,
+    line: u32,
+    /// A second, different type given by another call.
+    clash: ?[]const u8 = null,
+    clash_line: u32 = 0,
+};
+
+const Infer = struct {
+    votes: std.ArrayList(Vote) = .empty,
+
+    fn add(inf: *Infer, f: []const u8, idx: usize, ty: []const u8, line: u32) void {
+        for (inf.votes.items) |*v| if (v.idx == idx and u.eql(v.f, f)) {
+            if (ast.unify(v.ty, ty)) |t| {
+                v.ty = t;
+            } else if (v.clash == null) {
+                v.clash = ty;
+                v.clash_line = line;
+            }
+            return;
+        };
+        u.append(Vote, &inf.votes, .{ .f = f, .idx = idx, .ty = ty, .line = line });
+    }
+
+    fn find(inf: Infer, f: []const u8, idx: usize) ?Vote {
+        for (inf.votes.items) |v| if (v.idx == idx and u.eql(v.f, f)) return v;
+        return null;
+    }
 };
 
 const Checker = struct {
@@ -36,11 +69,15 @@ const Checker = struct {
     filler: []const []const u8,
     speller: spell.Speller,
     f: *const ast.Fn = undefined,
+    /// False while checking declarations, where `f` is not set.
+    in_fn: bool = false,
     has_value_return: bool = false,
     /// Loops around the current statement (`while`, `for`, and `| text { }` blocks, which may be loops).
     loop_depth: u32 = 0,
     scope: std.ArrayList(Local) = .empty,
     lets_used: []bool = &.{},
+    /// Set while working out the types of parameters written without one.
+    infer: ?*Infer = null,
 
     fn lookup(c: *Checker, name: []const u8) ?*Local {
         var i = c.scope.items.len;
@@ -72,10 +109,7 @@ const Checker = struct {
     /// Prose and raw code count as using any name they mention as a word.
     fn useWords(c: *Checker, text: []const u8) void {
         for (c.scope.items) |*l| {
-            if (containsWord(text, l.name)) {
-                l.used = true;
-                l.in_prose = true;
-            }
+            if (containsWord(text, l.name)) l.used = true;
         }
         for (c.file.lets, 0..) |l, i| {
             if (containsWord(text, l.name)) c.lets_used[i] = true;
@@ -85,26 +119,110 @@ const Checker = struct {
     /// Drop locals declared after `mark`, reporting the unused ones (E013).
     fn popScope(c: *Checker, mark: usize) void {
         for (c.scope.items[mark..]) |l| {
-            if (l.mutable and !l.assigned and !l.in_prose) {
-                c.d.err("E027", l.line, l.col, u.fmt("`var {s}` is never changed; make it a plain binding: `{s} = ...`", .{ l.name, l.name }));
-            }
             if (l.used) continue;
             if (l.is_param) {
                 c.d.err("E013", l.line, l.col, u.fmt("parameter `{s}` of `{s}` is never used; use it, or discard it with `_ = {s}`", .{ l.name, c.f.name, l.name }));
             } else if (l.is_loop) {
-                c.d.err("E013", l.line, l.col, u.fmt("loop variable `{s}` is never used; write `for _ in ...` if you only need the repetition", .{l.name}));
+                c.d.err("E013", l.line, l.col, u.fmt("loop variable `{s}` is never used; write `for n {{` if you only need the repetition", .{l.name}));
+            } else if (l.is_some) {
+                c.d.err("E013", l.line, l.col, u.fmt("`{s}` is never used; if you only ask whether there is a value, write `if ... != null {{`", .{l.name}));
             } else {
-                c.d.err("E013", l.line, l.col, u.fmt("`{s}` is bound but never used; use it, or write `_ = ...` to discard the value", .{l.name}));
+                c.d.err("E013", l.line, l.col, u.fmt("`{s}` is declared but never used; use it, or write `_ = ...` to discard the value", .{l.name}));
             }
         }
         c.scope.shrinkRetainingCapacity(mark);
     }
 };
 
-pub fn check(file: ast.File, cfg: Config, d: *ast.Diags) void {
+fn newChecker(file: ast.File, cfg: Config, d: *ast.Diags) Checker {
     var c: Checker = .{ .file = file, .cfg = cfg, .d = d, .filler = canon.fillerList(cfg), .speller = spell.Speller.init(file, cfg.words) };
     c.lets_used = u.gpa.alloc(bool, file.lets.len) catch u.oom();
     @memset(c.lets_used, false);
+    return c;
+}
+
+pub fn check(file: ast.File, cfg: Config, d: *ast.Diags) void {
+    resolve(file, cfg, d);
+    run(file, cfg, d, null);
+}
+
+/// Fill in what the source leaves out (SPEC.md 5.4c): the type of a constant
+/// written `NAME :: value`, and the type of a parameter written without one,
+/// which comes from the values the calls pass. A type that can't be worked
+/// out, or that the calls disagree about, is an error (E033).
+/// `main` is called by the system, not by the program, so its shape is fixed:
+/// no parameters, or one `[str]` holding the command-line arguments.
+fn checkMain(d: *ast.Diags, f: ast.Fn) void {
+    if (f.params.len > 1) {
+        const p = f.params[1];
+        d.err("E035", p.line, p.col, u.fmt("`main` takes at most one parameter, the command-line arguments: `main({s})`", .{f.params[0].name}));
+    } else if (f.params.len == 1 and !u.eql(f.params[0].ty, "[str]")) {
+        const p = f.params[0];
+        d.err("E035", p.line, p.col, u.fmt("the parameter of `main` holds the command-line arguments, a `[str]`, not `{s}`: write `main({s})`", .{ p.ty, p.name }));
+    }
+    if (f.ret_type) |t| if (!u.eql(t, "void") and !u.eql(t, "never") and !u.eql(t, "!void")) {
+        d.err("E035", f.line, f.col, u.fmt("`main` can't return `{s}`: nothing receives the value. Print it, or leave the return type out", .{t}));
+    };
+}
+
+pub fn resolve(file: ast.File, cfg: Config, d: *ast.Diags) void {
+    {
+        var scratch: ast.Diags = .{};
+        var c = newChecker(file, cfg, &scratch);
+        for (file.consts) |*k| {
+            if (k.ty.len > 0) continue;
+            const t = exprType(&c, k.value, k.line, k.col);
+            if (t == null or u.eql(t.?, "[]") or u.eql(t.?, "void") or u.eql(t.?, "never")) {
+                d.err("E033", k.line, k.col, u.fmt("can't tell the type of `{s}` from its value; write it: `Type {s} :: {s}`", .{ k.name, k.name, k.value.text }));
+                k.ty = "?";
+            } else k.ty = t.?;
+        }
+    }
+
+    // `main(args)`: nothing calls main, so its parameter can't be taken from a call.
+    // It is the command line, a list of strings.
+    for (file.fns) |f| if (u.eql(f.name, "main")) for (f.params) |*p| {
+        if (!p.inferred) continue;
+        p.ty = "[str]";
+        p.inferred = false;
+    };
+
+    var open = false;
+    for (file.fns) |f| for (f.params) |p| {
+        if (p.inferred) open = true;
+    };
+    if (!open) return;
+
+    var last: Infer = .{};
+    var round: usize = 0;
+    while (round < 8) : (round += 1) {
+        var scratch: ast.Diags = .{};
+        var inf: Infer = .{};
+        run(file, cfg, &scratch, &inf);
+        var changed = false;
+        for (file.fns) |f| for (f.params, 0..) |*p, i| {
+            if (!u.eql(p.ty, "?")) continue;
+            if (inf.find(f.name, i)) |v| if (v.clash == null) {
+                p.ty = v.ty;
+                changed = true;
+            };
+        };
+        last = inf;
+        if (!changed) break;
+    }
+    for (file.fns) |f| for (f.params, 0..) |p, i| {
+        if (!u.eql(p.ty, "?")) continue;
+        var why: []const u8 = "no call gives it a value whose type is known";
+        if (last.find(f.name, i)) |v| if (v.clash) |other| {
+            why = u.fmt("it is given `{s}` on {s} but `{s}` on {s}", .{ v.ty, ast.at(v.line), other, ast.at(v.clash_line) });
+        };
+        d.err("E033", p.line, p.col, u.fmt("can't tell the type of parameter `{s}` of `{s}`: {s}. Write the type: `Type {s}`", .{ p.name, f.name, why, p.name }));
+    };
+}
+
+fn run(file: ast.File, cfg: Config, d: *ast.Diags, infer: ?*Infer) void {
+    var c = newChecker(file, cfg, d);
+    c.infer = infer;
 
     // E007: duplicates
     for (file.fns, 0..) |f, i| {
@@ -115,12 +233,14 @@ pub fn check(file: ast.File, cfg: Config, d: *ast.Diags) void {
             for (f.params[0..j]) |q| {
                 if (u.eql(p.name, q.name)) d.err("E007", p.line, p.col, u.fmt("parameter `{s}` appears twice in `{s}`", .{ p.name, f.name }));
             }
-            if (file.findLet(p.name) != null) d.err("E007", p.line, p.col, u.fmt("parameter `{s}` of `{s}` has the same name as a `let`", .{ p.name, f.name }));
+            if (file.findLet(p.name) != null) d.err("E007", p.line, p.col, u.fmt("parameter `{s}` of `{s}` has the same name as a global", .{ p.name, f.name }));
+            if (!p.inferred) _ = checkType(&c, p.ty, p.line, p.col);
         }
+        if (f.ret_type) |rt| _ = checkType(&c, rt, f.line, f.col);
     }
     for (file.lets, 0..) |l, i| {
         for (file.lets[0..i]) |m| {
-            if (u.eql(l.name, m.name)) d.err("E007", l.line, l.col, u.fmt("`let {s}` is already declared on {s}", .{ l.name, ast.at(m.line) }));
+            if (u.eql(l.name, m.name)) d.err("E007", l.line, l.col, u.fmt("the global `{s}` is already declared on {s}", .{ l.name, ast.at(m.line) }));
         }
         checkWords(&c, l.desc orelse "", l.line, l.col);
     }
@@ -129,29 +249,38 @@ pub fn check(file: ast.File, cfg: Config, d: *ast.Diags) void {
     checkAttrDupes(&c, file.attrs);
     for (file.attrs) |a| {
         if (a.value.len == 0) d.warn("W106", a.line, a.col, u.fmt("attribute `~ {s}` has no value", .{a.key}));
-        checkSpelling(&c, a.value, a.line, a.col + @as(u32, @intCast(4 + a.key.len)));
+        checkSpelling(&c, a.value, a.line, a.col + @as(u32, @intCast(3 + a.key.len)));
     }
 
     var has_main = false;
+    c.in_fn = true;
     for (file.fns) |*f| {
-        if (u.eql(f.name, "main")) has_main = true;
+        if (u.eql(f.name, "main")) {
+            has_main = true;
+            checkMain(d, f.*);
+        }
+        if (f.is_extern) {
+            checkExtern(&c, f.*);
+            continue;
+        }
         c.f = f;
         c.has_value_return = false;
         for (f.params) |p| {
-            u.append(Local, &c.scope, .{ .name = p.name, .ty = p.ty, .line = p.line, .col = p.col, .is_param = true });
+            // a parameter whose type isn't known yet has no type: nothing is checked against it
+            u.append(Local, &c.scope, .{ .name = p.name, .ty = if (u.eql(p.ty, "?")) null else p.ty, .line = p.line, .col = p.col, .is_param = true });
         }
         checkBlock(&c, f.body);
         checkFnLogic(&c, f.*);
         c.popScope(0);
 
         if (f.returnsValue() and !c.has_value_return) {
-            d.err("E005", f.line, f.col, u.fmt("`{s}` returns `{s}` but has no `< value`", .{ f.name, f.ret_type.? }));
+            d.err("E005", f.line, f.col, u.fmt("`{s}` returns `{s}` but never does: put the value alone on a line", .{ f.name, f.ret_type.? }));
         }
     }
     for (file.lets, 0..) |l, i| {
-        if (!c.lets_used[i]) d.warn("W108", l.line, l.col, u.fmt("`let {s}` is never used", .{l.name}));
+        if (!c.lets_used[i]) d.warn("W108", l.line, l.col, u.fmt("the global `{s}` is never used", .{l.name}));
     }
-    if (!has_main and file.fns.len > 0) d.warn("W103", 1, 1, "no `fn main()`: the program has no entry point");
+    if (!has_main and file.fns.len > 0 and cfg.kind == .exe) d.warn("W103", 1, 1, "no `main`: the program has no entry point (a library sets `kind = lib` in .yumconfig)");
 }
 
 fn checkBlock(c: *Checker, stmts: []const ast.Stmt) void {
@@ -160,7 +289,7 @@ fn checkBlock(c: *Checker, stmts: []const ast.Stmt) void {
 
     // What made the rest of this block unreachable, if anything.
     var after_return = false;
-    var after_what: []const u8 = "<";
+    var after_what: []const u8 = "a returned value";
     var after_never: ?[]const u8 = null;
     var after_endless: ?[]const u8 = null;
     var reported = false;
@@ -168,13 +297,13 @@ fn checkBlock(c: *Checker, stmts: []const ast.Stmt) void {
     for (stmts) |s| {
         if (!reported and s != .attr) {
             if (after_return) {
-                c.d.warn("W105", s.line(), s.col(), u.fmt("this comes after `{s}` and will never run", .{after_what}));
+                c.d.warn("W105", s.line(), s.col(), u.fmt("this comes after {s} and will never run", .{after_what}));
                 reported = true;
             } else if (after_never) |name| {
                 c.d.err("E008", s.line(), s.col(), u.fmt("this comes after `{s}()`, which never returns, so it can never run", .{name}));
                 reported = true;
             } else if (after_endless) |name| {
-                c.d.warn("W107", s.line(), s.col(), u.fmt("this comes after `{s}()`, which looks like an endless loop, so it may never run; mark it `fn {s}() -> never` or move this line into it", .{ name, name }));
+                c.d.warn("W107", s.line(), s.col(), u.fmt("this comes after `{s}()`, which looks like an endless loop, so it may never run; give it the return type `never` or move this line into it", .{ name }));
                 reported = true;
             }
         }
@@ -193,6 +322,13 @@ fn checkBlock(c: *Checker, stmts: []const ast.Stmt) void {
                 checkBlock(c, it.children);
                 if (it.has_block) c.loop_depth -= 1;
             },
+            .hint => |h| {
+                if (h.text.len > 0) {
+                    checkWords(c, h.text, h.line, h.text_col);
+                    checkTicks(c, h.text, h.line, h.text_col);
+                    c.useWords(h.text);
+                }
+            },
             .explicit => |e| {
                 if (e.lang) |lang| {
                     if (!u.eql(lang, c.cfg.target)) {
@@ -204,28 +340,39 @@ fn checkBlock(c: *Checker, stmts: []const ast.Stmt) void {
             .ret => |r| {
                 checkReturn(c, r);
                 after_return = true;
+                if (r.value == null) after_what = "`return`";
             },
             .call => |call| {
+                if (ast.callIsReturn(c.file, c.f.*, call)) {
+                    // a call alone on a line whose value is the function's result
+                    const cp = u.gpa.create(ast.Call) catch u.oom();
+                    cp.* = call;
+                    checkReturn(c, .{ .value = .{ .kind = .call, .text = u.fmt("{s}({s})", .{ call.name, argText(call) }), .call = cp }, .line = call.line, .col = call.col });
+                    after_return = true;
+                    continue;
+                }
                 checkCall(c, call);
                 if (c.file.findFn(call.name)) |callee| {
                     // E012: a returned value must be used or discarded
                     if (callee.returnsValue()) {
                         const args = argText(call);
-                        c.d.err("E012", call.line, call.col, u.fmt("the `{s}` returned by `{s}` is ignored; use it (`result = {s}({s})`) or discard it (`_ = {s}({s})`)", .{ callee.ret_type.?, call.name, call.name, args, call.name, args }));
+                        c.d.err("E012", call.line, call.col, u.fmt("the `{s}` returned by `{s}` is ignored; use it (`result := {s}({s})`) or discard it (`_ = {s}({s})`)", .{ callee.ret_type.?, call.name, call.name, args, call.name, args }));
                     }
                     if (callee.isNever()) {
                         after_never = call.name;
                     } else if (looksEndless(callee.body)) {
                         after_endless = call.name;
                     }
+                } else if (ast.isValueBuiltin(call.name) or std.mem.indexOfScalar(u8, call.name, '.') != null) {
+                    c.d.err("E012", call.line, call.col, u.fmt("the value of `{s}({s})` is ignored; use it or discard it with `_ = ...`", .{ call.name, argText(call) }));
                 }
             },
             .bind => |b| checkBind(c, b),
             .@"while" => |w| checkWhile(c, w),
             .@"for" => |f| checkFor(c, f),
             .@"break", .@"continue" => |j| {
-                const what = if (s == .@"break") "break" else "continue";
-                if (c.loop_depth == 0) c.d.err("E031", j.line, j.col, u.fmt("`{s}` outside a loop", .{what}));
+                const what = if (s == .@"break") "`break`" else "`continue`";
+                if (c.loop_depth == 0) c.d.err("E031", j.line, j.col, u.fmt("{s} outside a loop", .{what}));
                 after_return = true;
                 after_what = what;
             },
@@ -233,7 +380,7 @@ fn checkBlock(c: *Checker, stmts: []const ast.Stmt) void {
             .match => |m| checkMatch(c, m),
             .attr => |a| {
                 if (a.value.len == 0) c.d.warn("W106", a.line, a.col, u.fmt("attribute `~ {s}` has no value", .{a.key}));
-                checkSpelling(c, a.value, a.line, a.col + @as(u32, @intCast(4 + a.key.len)));
+                checkSpelling(c, a.value, a.line, a.col + @as(u32, @intCast(3 + a.key.len)));
             },
             .law => |l| {
                 checkLaw(c, l);
@@ -259,6 +406,12 @@ fn baseType(t: []const u8) []const u8 {
     return if (t.len > 0 and t[0] == '!') t[1..] else t;
 }
 
+/// The `T` of `?T` (a value that may be null), or null when `t` isn't optional.
+fn optPayload(t: []const u8) ?[]const u8 {
+    const b = baseType(t);
+    return if (b.len > 1 and b[0] == '?') b[1..] else null;
+}
+
 /// Element type of `[T]`, or null.
 fn listElem(t: []const u8) ?[]const u8 {
     const b = baseType(t);
@@ -266,15 +419,24 @@ fn listElem(t: []const u8) ?[]const u8 {
     return null;
 }
 
-/// Strict: the types must be the same. (`!T` and `T` count as the same here;
-/// whether failures are handled is checked separately.)
+/// Strict: the types must be the same, except that `int` (any integer) fits a
+/// specific integer type and the other way round. (`!T` and `T` count as the
+/// same here; whether failures are handled is checked separately.)
 fn compatible(want: []const u8, got: []const u8) bool {
     const w = baseType(want);
     const g = baseType(got);
     if (u.eql(w, g)) return true;
+    // `?T` takes a T, a `?T`, and `null`; a `?T` doesn't fit where a plain T is wanted
+    if (optPayload(w)) |wp| {
+        if (u.eql(g, "null")) return true;
+        return compatible(wp, optPayload(g) orelse g);
+    }
+    if (u.eql(g, "null")) return false;
+    if (ast.isInt(w) and ast.isInt(g) and (u.eql(w, "int") or u.eql(g, "int"))) return true;
     // `[]` (an empty list literal) fits any list
     if (u.eql(g, "[]") and listElem(w) != null) return true;
-    if (listElem(w)) |we| if (listElem(g)) |ge| return compatible(we, ge);
+    // the items of two lists must have the very same type: a list isn't converted
+    if (listElem(w)) |we| if (listElem(g)) |ge| return u.eql(baseType(we), baseType(ge)) or (listElem(we) != null and compatible(we, ge));
     return false;
 }
 
@@ -289,21 +451,32 @@ fn isNumberLiteral(e: ast.Expr) bool {
 }
 
 /// Does expression `e` of type `got` fit where `want` is expected? Strict,
-/// except that an integer literal like `3` may be used as a float.
+/// except that an integer literal like `3` may be used as a float, and a list
+/// of integer literals as a list of any number type.
 fn fits(want: []const u8, got: []const u8, e: ast.Expr) bool {
     if (compatible(want, got)) return true;
-    return u.eql(baseType(want), "float") and u.eql(baseType(got), "int") and isIntLiteral(e);
+    if (optPayload(want)) |p| return fits(p, optPayload(got) orelse got, e);
+    if (u.eql(baseType(want), "float") and ast.isInt(got) and isIntLiteral(e)) return true;
+    if (e.kind == .list and e.items.len > 0) if (listElem(want)) |el| {
+        if (!isNumeric(el)) return false;
+        for (e.items) |it| if (!isIntLiteral(it)) return false;
+        return true;
+    };
+    return false;
 }
 
 fn mismatchHint(want: []const u8, got: []const u8) []const u8 {
-    if (u.eql(baseType(want), "float") and u.eql(baseType(got), "int")) return " (convert it with `float(...)`)";
-    if (u.eql(baseType(want), "int") and u.eql(baseType(got), "float")) return " (convert it with `int(...)`, which truncates)";
+    const w = baseType(want);
+    const g = baseType(got);
+    if (optPayload(g)) |p| if (compatible(w, p)) return " (it may be null: give it a default with `orelse`)";
+    if (u.eql(w, "float") and ast.isInt(g)) return " (convert it with `float(...)`)";
+    if (ast.isInt(w) and u.eql(g, "float")) return u.fmt(" (convert it with `{s}(...)`, which truncates)", .{w});
+    if (ast.isInt(w) and ast.isInt(g)) return u.fmt(" (two specific integer types don't mix; convert it with `{s}(...)`)", .{w});
     return "";
 }
 
 fn isNumeric(t: []const u8) bool {
-    const b = baseType(t);
-    return u.eql(b, "int") or u.eql(b, "float");
+    return ast.isInt(t) or u.eql(baseType(t), "float");
 }
 
 fn isBool(t: []const u8) bool {
@@ -315,16 +488,17 @@ fn isOneOf(op: []const u8, ops: []const []const u8) bool {
     return false;
 }
 
-const builtin_types = [_][]const u8{ "int", "float", "bool", "str", "void", "never" };
+const builtin_types = [_][]const u8{ "int", "float", "bool", "str", "void", "never" } ++ ast.sized_ints;
 
 /// E020: is `t` a type that exists? Reports and returns false if not.
 fn checkType(c: *Checker, t: []const u8, line: u32, col: u32) bool {
     var b = baseType(t);
+    if (optPayload(b)) |p| return checkType(c, p, line, col);
     if (listElem(b)) |e| b = e;
-    if (b.len > 0 and (b[0] == '!' or b[0] == '[')) return checkType(c, b, line, col);
+    if (b.len > 0 and (b[0] == '!' or b[0] == '[' or b[0] == '?')) return checkType(c, b, line, col);
     for (builtin_types) |bt| if (u.eql(b, bt)) return true;
     if (ast.findType(c.file, b) != null) return true;
-    c.d.err("E020", line, col, u.fmt("unknown type `{s}`; types are int, float, bool, str, [T], !T, or a struct, enum or union you declare", .{b}));
+    c.d.err("E020", line, col, u.fmt("unknown type `{s}`; types are int, i8..i64, u8..u64, float, bool, str, [T], !T, or a struct, enum or union you declare", .{b}));
     return false;
 }
 
@@ -332,16 +506,57 @@ fn userType(c: *Checker, t: []const u8) ?*const ast.TypeDecl {
     return ast.findType(c.file, baseType(t));
 }
 
-/// Builtin conversion and size functions, when no user function shadows them.
+/// The type of `a op b` for two numbers. Reports E014 when they can't be mixed.
+fn numberMeet(c: *Checker, op: []const u8, l: ast.Expr, lt: []const u8, r: ast.Expr, rt: []const u8, line: u32, col: u32) []const u8 {
+    if (ast.unify(lt, rt)) |t| return t;
+    const a = baseType(lt);
+    const b = baseType(rt);
+    // an int literal next to a float is fine: 2 * speed
+    if ((isIntLiteral(l) and u.eql(b, "float")) or (isIntLiteral(r) and u.eql(a, "float"))) return "float";
+    if (ast.isInt(a) and ast.isInt(b)) {
+        c.d.err("E014", line, col, u.fmt("`{s}` mixes `{s}` and `{s}`: which one should the result be? Convert one side, as in `{s}({s})` (only `int` adapts by itself)", .{ op, a, b, a, r.text }));
+        return a;
+    }
+    const int_side = if (ast.isInt(a)) l else r;
+    c.d.err("E014", line, col, u.fmt("`{s}` mixes `{s}` and `{s}`; convert `{s}` with `float(...)` (Yum never converts between integers and floats silently)", .{ op, a, b, int_side.text }));
+    return "float";
+}
+
+/// Builtin functions, when no user function has the same name.
 fn builtinCall(c: *Checker, call: ast.Call) ?[]const u8 {
-    const names = [_][]const u8{ "float", "int", "len", "print", "append" };
+    const names = [_][]const u8{ "float", "int", "len", "print", "append", "min", "max", "abs", "assert", "str" } ++ ast.sized_ints;
     var is_builtin = false;
     for (names) |n| if (u.eql(call.name, n)) {
         is_builtin = true;
     };
-    if (!is_builtin or c.file.findFn(call.name) != null) return null;
-    if (u.eql(call.name, "append")) {
-        // append(list, value): the list must be a `var` or `let` (or a field of one)
+    const file_b = ast.findFileBuiltin(call.name);
+    const text_b = ast.findTextBuiltin(call.name);
+    const list_b = ast.isListMutator(call.name) and !u.eql(call.name, "append");
+    if ((!is_builtin and file_b == null and text_b == null and !list_b) or c.file.findFn(call.name) != null) return null;
+    const name = call.name;
+    if (file_b) |fb| return fileBuiltinCall(c, call, fb);
+    if (list_b) return listBuiltinCall(c, call);
+    if (text_b) |tb| {
+        // contains(list, value) and find(list, value) search a list
+        if ((u.eql(name, "contains") or u.eql(name, "find")) and call.args.len > 0 and call.args[0].kind != .string) {
+            if (peekType(c, call.args[0])) |t| if (listElem(t) != null) return listBuiltinCall(c, call);
+        }
+        return textBuiltinCall(c, call, tb);
+    }
+    if (u.eql(name, "str")) {
+        // str(x): what `print` would show for x
+        if (call.args.len != 1) {
+            c.d.err("E003", call.line, call.col, u.fmt("`str` takes 1 argument but got {d}", .{call.args.len}));
+            for (call.args) |a| _ = exprType(c, a, call.line, call.col);
+            return "str";
+        }
+        const t = exprType(c, call.args[0], call.line, call.col) orelse return "str";
+        const printable = u.eql(baseType(t), "str") or isNumeric(t) or isBool(t) or (if (userType(c, t)) |td| td.kind == .@"enum" else false);
+        if (!printable) c.d.err("E014", call.line, call.col, u.fmt("`str` turns a number, bool or enum value into text, but `{s}` is `{s}`", .{ call.args[0].text, t }));
+        return "str";
+    }
+    if (u.eql(name, "append")) {
+        // append(list, value): the list must be a variable or a global (or a field of one)
         if (call.args.len != 2) {
             c.d.err("E003", call.line, call.col, u.fmt("`append` takes 2 arguments (list, value) but got {d}", .{call.args.len}));
             return "void";
@@ -349,11 +564,9 @@ fn builtinCall(c: *Checker, call: ast.Call) ?[]const u8 {
         const list = call.args[0];
         const lt = exprType(c, list, call.line, call.col);
         const vt = exprType(c, call.args[1], call.line, call.col);
-        var root = list;
-        while (root.kind == .field or root.kind == .index) root = root.lhs.?.*;
-        if (root.kind == .ident) {
-            if (c.lookup(root.text)) |loc| {
-                if (!loc.mutable) c.d.err("E024", call.line, call.col, u.fmt("can't append to `{s}`: `{s}` is not a `var`", .{ list.text, root.text })) else loc.assigned = true;
+        if (ast.rootName(list)) |root| {
+            if (c.lookup(root)) |loc| {
+                if (!loc.mutable) c.d.err("E024", call.line, call.col, u.fmt("can't append to `{s}`: `{s}` is {s}", .{ list.text, root, whyFixed(loc.*) }));
             }
         } else c.d.err("E024", call.line, call.col, u.fmt("`append` needs a list variable, not `{s}`", .{list.text}));
         if (lt) |t| {
@@ -363,33 +576,154 @@ fn builtinCall(c: *Checker, call: ast.Call) ?[]const u8 {
         }
         return "void";
     }
-    if (u.eql(call.name, "print")) {
+    if (u.eql(name, "print")) {
         // print(a, b, ...): values separated by spaces, then a new line
         for (call.args) |a| {
             const t = exprType(c, a, call.line, call.col) orelse continue;
-            const b = baseType(t);
-            const printable = u.eql(b, "str") or u.eql(b, "int") or u.eql(b, "float") or u.eql(b, "bool") or
-                (if (userType(c, b)) |td| td.kind == .@"enum" else false);
-            if (!printable) c.d.err("E014", call.line, call.col, u.fmt("`print` shows str, int, float, bool and enum values, but `{s}` is `{s}`; print its fields", .{ a.text, t }));
+            const printable = u.eql(baseType(t), "str") or isNumeric(t) or isBool(t) or
+                (if (userType(c, t)) |td| td.kind == .@"enum" else false);
+            if (!printable) c.d.err("E014", call.line, call.col, u.fmt("`print` shows str, numbers, bool and enum values, but `{s}` is `{s}`; print its fields", .{ a.text, t }));
         }
         return "void";
     }
+    if (u.eql(name, "min") or u.eql(name, "max")) {
+        if (call.args.len != 2) {
+            c.d.err("E003", call.line, call.col, u.fmt("`{s}` takes 2 arguments but got {d}", .{ name, call.args.len }));
+            for (call.args) |a| _ = exprType(c, a, call.line, call.col);
+            return null;
+        }
+        const at = exprType(c, call.args[0], call.line, call.col);
+        const bt = exprType(c, call.args[1], call.line, call.col);
+        for ([_]?[]const u8{ at, bt }, call.args) |t, a| {
+            if (t) |tt| if (!isNumeric(tt)) {
+                c.d.err("E014", call.line, call.col, u.fmt("`{s}` compares numbers, but `{s}` is `{s}`", .{ name, a.text, tt }));
+                return null;
+            };
+        }
+        return numberMeet(c, name, call.args[0], at orelse return null, call.args[1], bt orelse return null, call.line, call.col);
+    }
+    const result: []const u8 = if (u.eql(name, "float")) "float" else if (u.eql(name, "len")) "int" else if (u.eql(name, "assert")) "void" else name;
     if (call.args.len != 1) {
-        c.d.err("E003", call.line, call.col, u.fmt("`{s}` takes 1 argument but got {d}", .{ call.name, call.args.len }));
-        return if (u.eql(call.name, "float")) "float" else "int";
+        c.d.err("E003", call.line, call.col, u.fmt("`{s}` takes 1 argument but got {d}", .{ name, call.args.len }));
+        for (call.args) |a| _ = exprType(c, a, call.line, call.col);
+        return if (u.eql(name, "abs")) null else result;
     }
     const a = call.args[0];
-    const t = exprType(c, a, call.line, call.col) orelse return if (u.eql(call.name, "float")) "float" else "int";
-    if (u.eql(call.name, "float")) {
-        if (!isNumeric(t)) c.d.err("E014", call.line, call.col, u.fmt("`float` converts a number, but `{s}` is `{s}`", .{ a.text, t }));
-        return "float";
+    const t = exprType(c, a, call.line, call.col) orelse return if (u.eql(name, "abs")) null else result;
+    if (u.eql(name, "assert")) {
+        if (!isBool(t)) c.d.err("E014", call.line, call.col, u.fmt("`assert` needs a `bool`, but `{s}` is `{s}`", .{ a.text, t }));
+        return "void";
     }
-    if (u.eql(call.name, "int")) {
-        if (!isNumeric(t)) c.d.err("E014", call.line, call.col, u.fmt("`int` converts a number, but `{s}` is `{s}`", .{ a.text, t }));
+    if (u.eql(name, "len")) {
+        if (!u.eql(baseType(t), "str") and listElem(t) == null) c.d.err("E014", call.line, call.col, u.fmt("`len` needs a `str` or a list, but `{s}` is `{s}`", .{ a.text, t }));
         return "int";
     }
-    if (!u.eql(baseType(t), "str") and listElem(t) == null) c.d.err("E014", call.line, call.col, u.fmt("`len` needs a `str` or a list, but `{s}` is `{s}`", .{ a.text, t }));
-    return "int";
+    // abs and the conversions: float(x), int(x), u32(x), ...
+    if (!isNumeric(t)) {
+        c.d.err("E014", call.line, call.col, u.fmt("`{s}` needs a number, but `{s}` is `{s}`", .{ name, a.text, t }));
+        return if (u.eql(name, "abs")) null else result;
+    }
+    return if (u.eql(name, "abs")) baseType(t) else result;
+}
+
+/// `read_file(path)`, `write_file(path, text)`, ...: str arguments, and the
+/// caller must be able to fail when the builtin can (E028).
+/// The type of `e`, without reporting what is wrong with it (the caller
+/// checks it again, with messages).
+fn peekType(c: *Checker, e: ast.Expr) ?[]const u8 {
+    const n = c.d.list.items.len;
+    const t = exprType(c, e, 0, 0);
+    c.d.list.shrinkRetainingCapacity(n);
+    return t;
+}
+
+/// The list builtins besides `append`: `remove(list, i)`, `insert(list, i, v)`,
+/// `pop(list)`, `clear(list)`, `reverse(list)`, `sort(list)`, and
+/// `contains(list, v)` / `find(list, v)` when the first argument is a list.
+fn listBuiltinCall(c: *Checker, call: ast.Call) ?[]const u8 {
+    const name = call.name;
+    const search = u.eql(name, "contains") or u.eql(name, "find");
+    const want: usize = if (u.eql(name, "insert")) 3 else if (u.eql(name, "remove") or search) 2 else 1;
+    const result: ?[]const u8 = if (u.eql(name, "contains")) "bool" else if (u.eql(name, "find")) "?int" else if (u.eql(name, "pop")) null else "void";
+    if (call.args.len != want) {
+        const shape = if (want == 3) "(list, index, value)" else if (search) "(list, value)" else if (want == 2) "(list, index)" else "(list)";
+        c.d.err("E003", call.line, call.col, u.fmt("`{s}` takes {d} argument(s) {s} but got {d}", .{ name, want, shape, call.args.len }));
+        for (call.args) |a| _ = exprType(c, a, call.line, call.col);
+        return result;
+    }
+    const list = call.args[0];
+    const lt = exprType(c, list, call.line, call.col);
+    var rest: [2]?[]const u8 = .{ null, null };
+    for (call.args[1..], 0..) |a, i| rest[i] = exprType(c, a, call.line, call.col);
+    const el = if (lt) |t| listElem(t) else null;
+    if (lt != null and el == null) {
+        c.d.err("E014", call.line, call.col, u.fmt("`{s}` needs a list, but `{s}` is `{s}`", .{ name, list.text, lt.? }));
+        return result;
+    }
+    if (!search) {
+        // the list is changed: it must be a variable or a global (or a field of one)
+        if (ast.rootName(list)) |root| {
+            if (c.lookup(root)) |loc| {
+                if (!loc.mutable) c.d.err("E024", call.line, call.col, u.fmt("`{s}` can't change `{s}`: `{s}` is {s}", .{ name, list.text, root, whyFixed(loc.*) }));
+            }
+        } else c.d.err("E024", call.line, call.col, u.fmt("`{s}` needs a list variable, not `{s}`", .{ name, list.text }));
+    }
+    const elem = el orelse return result;
+    const simple = u.eql(elem, "str") or isNumeric(elem) or isBool(elem) or (if (userType(c, elem)) |td| td.kind == .@"enum" else false);
+    if (u.eql(name, "remove") or u.eql(name, "insert")) {
+        if (rest[0]) |t| if (!ast.isInt(baseType(t))) c.d.err("E014", call.line, call.col, u.fmt("the index of `{s}` must be an integer, but `{s}` is `{s}`", .{ name, call.args[1].text, t }));
+    }
+    if (u.eql(name, "insert") or search) {
+        const vi: usize = if (search) 1 else 2;
+        if (rest[vi - 1]) |v| if (!fits(elem, v, call.args[vi])) c.d.err("E014", call.line, call.col, u.fmt("`{s}` holds `{s}`, but `{s}` is `{s}`{s}", .{ list.text, elem, call.args[vi].text, v, mismatchHint(elem, v) }));
+    }
+    if (search and !simple) c.d.err("E014", call.line, call.col, u.fmt("`{s}` compares items, which works for numbers, str, bool and enum values, but `{s}` holds `{s}`; write a loop that compares fields", .{ name, list.text, elem }));
+    if (u.eql(name, "sort") and !(u.eql(elem, "str") or isNumeric(elem))) c.d.err("E014", call.line, call.col, u.fmt("`sort` orders numbers and str, but `{s}` holds `{s}`", .{ list.text, elem }));
+    if (u.eql(name, "pop")) return elem;
+    return result;
+}
+
+/// A text builtin: `contains(s, part)`, `split(s, sep)`, ...
+fn textBuiltinCall(c: *Checker, call: ast.Call, tb: ast.FileBuiltin) []const u8 {
+    if (call.args.len != tb.params.len) {
+        var want: u.Str = .empty;
+        for (tb.params, 0..) |p, i| u.putf(&want, "{s}{s}", .{ if (i > 0) ", " else "", p });
+        c.d.err("E003", call.line, call.col, u.fmt("`{s}` takes {d} argument(s) ({s}) but got {d}", .{ tb.name, tb.params.len, want.items, call.args.len }));
+    }
+    for (call.args, 0..) |a, i| {
+        const t = exprType(c, a, call.line, call.col) orelse continue;
+        if (i >= tb.params.len) continue;
+        if (!fits(tb.params[i], t, a)) c.d.err("E014", call.line, call.col, u.fmt("argument {d} of `{s}` is a `{s}`, but `{s}` is `{s}`{s}", .{ i + 1, tb.name, tb.params[i], a.text, t, if (u.eql(tb.params[i], "str") and (isNumeric(t) or isBool(t))) u.fmt(": write `str({s})`", .{a.text}) else "" }));
+    }
+    return tb.ret;
+}
+
+fn fileBuiltinCall(c: *Checker, call: ast.Call, fb: ast.FileBuiltin) []const u8 {
+    if (call.args.len != fb.params.len) {
+        const what = if (fb.params.len == 2) "2 arguments (path, text)" else "1 argument (path)";
+        c.d.err("E003", call.line, call.col, u.fmt("`{s}` takes {s} but got {d}", .{ fb.name, what, call.args.len }));
+    }
+    for (call.args, 0..) |a, i| {
+        const t = exprType(c, a, call.line, call.col) orelse continue;
+        if (i >= fb.params.len) continue;
+        if (!fits(fb.params[i], t, a)) c.d.err("E014", call.line, call.col, u.fmt("`{s}` needs a `str` {s}, but `{s}` is `{s}`", .{ fb.name, if (i == 0) "path" else "text", a.text, t }));
+    }
+    if (c.in_fn and fb.ret[0] == '!') {
+        const mine = c.f.ret_type orelse "";
+        if (mine.len == 0 or mine[0] != '!') {
+            c.d.err("E028", call.line, call.col, u.fmt("`{s}` can fail (`{s}`), so `{s}` must be able to fail too: give it the return type `!{s}`", .{ fb.name, fb.ret, c.f.name, baseType(c.f.ret_type orelse "void") }));
+        }
+    }
+    return fb.ret;
+}
+
+/// Why a local can't be assigned.
+fn whyFixed(l: Local) []const u8 {
+    if (l.is_param) return u.fmt("a parameter; copy it first: `my_{s} := {s}`", .{ l.name, l.name });
+    if (l.is_loop) return "a loop variable";
+    if (l.is_const) return "a constant (declared with `::`)";
+    if (l.is_some) return u.fmt("the value taken out by `if {s} := ...`; copy it first: `my_{s} := {s}`", .{ l.name, l.name, l.name });
+    return "bound by a `match` case";
 }
 
 /// `Type.variant(value)`: a union value.
@@ -431,6 +765,7 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
         .int => return "int",
         .float => return "float",
         .boolean => return "bool",
+        .null_lit => return "null",
         .ident => {
             if (ast.findType(c.file, e.text) != null) {
                 c.d.err("E014", line, col, u.fmt("`{s}` is a type, not a value", .{e.text}));
@@ -438,7 +773,7 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
             }
             if (ast.findConst(c.file, e.text)) |k| return k.ty;
             if (!c.use(e.text)) {
-                c.d.err("E010", line, col, u.fmt("unknown name `{s}`: not a parameter, local, `let` or `const`", .{e.text}));
+                c.d.err("E010", line, col, u.fmt("unknown name `{s}`: not a parameter, local, global or constant", .{e.text}));
                 return null;
             }
             if (c.lookup(e.text)) |l| return l.ty;
@@ -460,7 +795,10 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                 if (v.ty) |payload| c.d.err("E014", line, col, u.fmt("`{s}.{s}` carries a `{s}`: write `{s}.{s}(value)`", .{ td.name, e.op, payload, td.name, e.op }));
                 return td.name;
             };
-            const bt = exprType(c, base, line, col) orelse return null;
+            // a call that can fail is passed on with `try`, so its fields are those of the plain value
+            const bt = baseType(exprType(c, base, line, col) orelse return null);
+            // `xs.len`, `name.len`: the length, the same as `len(xs)`
+            if (u.eql(e.op, "len") and (u.eql(bt, "str") or (bt.len > 0 and bt[0] == '['))) return "int";
             const td = userType(c, bt) orelse {
                 c.d.err("E014", line, col, u.fmt("`{s}` is `{s}`, which has no fields", .{ base.text, bt }));
                 return null;
@@ -497,19 +835,19 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                 };
             }
             for (td.fields) |f| {
-                if (f.default != null or listElem(f.ty.?) != null) continue; // lists start empty
+                if (f.default != null or listElem(f.ty.?) != null or f.ty.?[0] == '?') continue; // lists start empty, a `?T` as null
                 var given = false;
                 for (e.fields) |fi| if (u.eql(fi.name, f.name)) {
                     given = true;
                 };
-                if (!given) c.d.err("E021", line, col, u.fmt("`{s}{{ ... }}` is missing field `{s}: {s}` (it has no default)", .{ td.name, f.name, f.ty.? }));
+                if (!given) c.d.err("E021", line, col, u.fmt("`{s}{{ ... }}` is missing field `{s} {s}` (it has no default)", .{ td.name, f.ty.?, f.name }));
             }
             return td.name;
         },
         .index => {
             const bt = exprType(c, e.lhs.?.*, line, col);
-            if (exprType(c, e.rhs.?.*, line, col)) |it| if (!u.eql(baseType(it), "int")) {
-                c.d.err("E014", line, col, u.fmt("an index must be `int`, but `{s}` is `{s}`", .{ e.rhs.?.text, it }));
+            if (exprType(c, e.rhs.?.*, line, col)) |it| if (!ast.isInt(it)) {
+                c.d.err("E014", line, col, u.fmt("an index must be an integer, but `{s}` is `{s}`", .{ e.rhs.?.text, it }));
             };
             const t = bt orelse return null;
             return listElem(t) orelse {
@@ -523,7 +861,10 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
             for (e.items) |it| {
                 const t = exprType(c, it, line, col) orelse continue;
                 if (elem) |el| {
-                    if (!compatible(el, t)) c.d.err("E014", line, col, u.fmt("a list holds one type: `{s}` is `{s}`, but earlier items are `{s}`", .{ it.text, t, el }));
+                    // `int` items take the specific integer type of the others
+                    if (ast.unify(el, t)) |m| {
+                        elem = if (listElem(el) != null) el else m;
+                    } else if (!compatible(el, t)) c.d.err("E014", line, col, u.fmt("a list holds one type: `{s}` is `{s}`, but earlier items are `{s}`", .{ it.text, t, el }));
                 } else elem = t;
             }
             return u.fmt("[{s}]", .{elem orelse return null});
@@ -552,6 +893,27 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
             const lt = exprType(c, l, line, col);
             const rt = exprType(c, r, line, col);
             const op = e.op;
+            if (u.eql(op, "orelse")) {
+                // `x orelse d`: x if it has a value, else d. The result is a plain T.
+                const lty = lt orelse return rt;
+                const payload = optPayload(lty) orelse {
+                    c.d.err("E038", line, col, u.fmt("`orelse` is for values that may be null (`?T`), but `{s}` is `{s}`", .{ l.text, lty }));
+                    return rt;
+                };
+                // a default that may be null itself keeps the result optional: `a orelse b orelse c`
+                if (rt) |rtt| if (optPayload(rtt)) |rp| if (fits(payload, rp, r)) return rtt;
+                if (rt) |rtt| if (!fits(payload, rtt, r)) {
+                    c.d.err("E014", line, col, u.fmt("the default after `orelse` must be `{s}`, but `{s}` is `{s}`{s}", .{ payload, r.text, rtt, mismatchHint(payload, rtt) }));
+                };
+                return payload;
+            }
+            if (u.eql(op, "+") and ((lt != null and u.eql(baseType(lt.?), "str")) or (rt != null and u.eql(baseType(rt.?), "str")))) {
+                // `a + b` on text: the two joined
+                for ([_]?[]const u8{ lt, rt }, [_]ast.Expr{ l, r }) |t, side| {
+                    if (t) |tt| if (!u.eql(baseType(tt), "str")) c.d.err("E014", line, col, u.fmt("`+` joins two `str` values, but `{s}` is `{s}`: write `str({s})`", .{ side.text, tt, side.text }));
+                }
+                return "str";
+            }
             if (isOneOf(op, &.{ "+", "-", "*", "/", "%" })) {
                 for ([_]?[]const u8{ lt, rt }, [_]ast.Expr{ l, r }) |t, side| {
                     if (t) |tt| if (!isNumeric(tt)) {
@@ -559,20 +921,31 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                         return null;
                     };
                 }
+                return numberMeet(c, op, l, lt orelse return null, r, rt orelse return null, line, col);
+            }
+            if (isOneOf(op, &.{ "&", "^", "<<", ">>" })) {
+                for ([_]?[]const u8{ lt, rt }, [_]ast.Expr{ l, r }) |t, side| {
+                    if (t) |tt| if (!ast.isInt(tt)) {
+                        c.d.err("E014", line, col, u.fmt("`{s}` works on integers, but `{s}` is `{s}`", .{ op, side.text, tt }));
+                        return null;
+                    };
+                }
                 const a = lt orelse return null;
-                const b = rt orelse return null;
-                if (u.eql(baseType(a), baseType(b))) return baseType(a);
-                // an int literal next to a float is fine: 2 * speed
-                if ((isIntLiteral(l) and u.eql(baseType(b), "float")) or (isIntLiteral(r) and u.eql(baseType(a), "float"))) return "float";
-                const int_side = if (u.eql(baseType(a), "int")) l else r;
-                c.d.err("E014", line, col, u.fmt("`{s}` mixes `int` and `float`; convert `{s}` with `float(...)` (Yum never converts silently)", .{ op, int_side.text }));
-                return "float";
+                // a shift keeps the type of the value that is shifted
+                if (op.len == 2) return baseType(a);
+                return numberMeet(c, op, l, a, r, rt orelse return null, line, col);
             }
             if (isOneOf(op, &.{ "==", "!=" })) {
+                // an optional is only compared with `null`
+                if (lt != null and rt != null and ((optPayload(lt.?) != null and r.kind != .null_lit) or (optPayload(rt.?) != null and l.kind != .null_lit))) {
+                    const opt = if (optPayload(lt.?) != null) l else r;
+                    c.d.err("E014", line, col, u.fmt("`{s}` may be null: compare it with `null`, or give it a default first, as in `({s} orelse ...) {s} ...`", .{ opt.text, opt.text, op }));
+                    return "bool";
+                }
                 if (lt != null and rt != null) {
                     const ok = fits(lt.?, rt.?, r) or fits(rt.?, lt.?, l);
                     if (!ok) {
-                        c.d.err("E014", line, col, u.fmt("can't compare `{s}` (`{s}`) with `{s}` (`{s}`)", .{ l.text, lt.?, r.text, rt.? }));
+                        c.d.err("E014", line, col, u.fmt("can't compare `{s}` (`{s}`) with `{s}` (`{s}`){s}", .{ l.text, lt.?, r.text, rt.?, if (isNumeric(lt.?) and isNumeric(rt.?)) "; convert one side" else "" }));
                     } else if (userType(c, lt.?)) |td| if (td.kind != .@"enum") {
                         c.d.err("E014", line, col, u.fmt("can't compare two `{s}` values with `{s}`; compare their fields (or use `match` for a union)", .{ td.name, op }));
                     };
@@ -585,7 +958,7 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                     if (t) |tt| if (!isNumeric(tt)) c.d.err("E014", line, col, u.fmt("`{s}` compares numbers, but `{s}` is `{s}`", .{ op, side.text, tt }));
                 }
                 if (lt != null and rt != null and isNumeric(lt.?) and isNumeric(rt.?) and !fits(lt.?, rt.?, r) and !fits(rt.?, lt.?, l)) {
-                    c.d.err("E014", line, col, u.fmt("`{s}` compares `int` with `float`; convert one side with `float(...)` or `int(...)`", .{op}));
+                    c.d.err("E014", line, col, u.fmt("`{s}` compares `{s}` with `{s}`; convert one side, as in `{s}({s})`", .{ op, baseType(lt.?), baseType(rt.?), baseType(lt.?), r.text }));
                 }
                 return "bool";
             }
@@ -613,34 +986,38 @@ fn checkCall(c: *Checker, call: ast.Call) void {
         c.d.err("E003", call.line, call.col, u.fmt("`{s}` takes {d} argument(s) but got {d}", .{ call.name, callee.params.len, call.args.len }));
     }
     // E028: a call that can fail needs a caller that can fail
-    if (callee.ret_type) |rt| if (rt.len > 0 and rt[0] == '!') {
+    if (c.in_fn) if (callee.ret_type) |rt| if (rt.len > 0 and rt[0] == '!') {
         const mine = c.f.ret_type orelse "";
         if (mine.len == 0 or mine[0] != '!') {
-            c.d.err("E028", call.line, call.col, u.fmt("`{s}` can fail (`{s}`), so `{s}` must be able to fail too: declare it `-> !{s}`", .{ call.name, rt, c.f.name, baseType(c.f.ret_type orelse "void") }));
+            c.d.err("E028", call.line, call.col, u.fmt("`{s}` can fail (`{s}`), so `{s}` must be able to fail too: give it the return type `!{s}`", .{ call.name, rt, c.f.name, baseType(c.f.ret_type orelse "void") }));
         }
     };
     for (call.args, 0..) |a, i| {
         const got = exprType(c, a, call.line, call.col) orelse continue;
         if (i >= callee.params.len) continue;
-        const want = callee.params[i].ty;
-        if (!fits(want, got, a)) {
-            c.d.err("E014", call.line, call.col, u.fmt("argument {d} of `{s}` (`{s}`) must be `{s}`, but `{s}` is `{s}`{s}", .{ i + 1, call.name, callee.params[i].name, want, a.text, got, mismatchHint(want, got) }));
+        const prm = callee.params[i];
+        if (prm.inferred) if (c.infer) |inf| {
+            // what this call says about a parameter written without a type
+            if (!u.eql(got, "[]") and !u.eql(got, "void") and !u.eql(got, "never")) inf.add(callee.name, i, baseType(got), call.line);
+        };
+        if (u.eql(prm.ty, "?")) continue;
+        if (!fits(prm.ty, got, a)) {
+            c.d.err("E014", call.line, call.col, u.fmt("argument {d} of `{s}` (`{s}`) must be `{s}`, but `{s}` is `{s}`{s}", .{ i + 1, call.name, prm.name, prm.ty, a.text, got, mismatchHint(prm.ty, got) }));
         }
     }
 }
 
+/// `name := value`, `Type name = value`, `name :: value`, `_ = value`.
 fn checkBind(c: *Checker, b: ast.Bind) void {
     const got = exprType(c, b.value, b.line, b.col);
     if (got) |g| {
         if (u.eql(g, "void") or u.eql(g, "never")) {
             const what = if (b.value.call) |call| call.name else b.value.text;
-            c.d.err("E015", b.line, b.col, u.fmt("`{s}` returns nothing, so there is no value to bind", .{what}));
+            c.d.err("E015", b.line, b.col, u.fmt("`{s}` returns nothing, so there is no value to keep", .{what}));
             return;
         }
     }
     if (b.isDiscard()) {
-        if (b.ty != null) c.d.err("E001", b.line, b.col, "`_` discards a value and can't have a type");
-        if (b.mutable) c.d.err("E001", b.line, b.col, "`var _` makes no sense: `_ = ...` discards a value");
         if (b.value.kind != .call and b.value.kind != .ident) {
             c.d.warn("W109", b.line, b.col, u.fmt("discarding `{s}` does nothing", .{b.value.text}));
         }
@@ -654,39 +1031,25 @@ fn checkBind(c: *Checker, b: ast.Bind) void {
         }
     }
     if (c.lookup(b.name)) |prev| {
-        // `x = value` on a `var` assigns it
-        if (prev.mutable and !b.mutable and b.ty == null) {
-            prev.assigned = true;
-            if (got) |g| if (prev.ty) |pt| if (!fits(pt, g, b.value)) {
-                c.d.err("E014", b.line, b.col, u.fmt("`{s}` is `{s}`, but `{s}` is `{s}`{s}", .{ b.name, pt, b.value.text, g, mismatchHint(pt, g) }));
-            };
-            return;
-        }
         if (prev.is_param) {
-            c.d.err("E007", b.line, b.col, u.fmt("`{s}` is a parameter ({s}) and can't be changed; copy it: `var my_{s} = {s}`", .{ b.name, ast.at(prev.line), b.name, b.name }));
-        } else if (b.mutable or b.ty != null) {
-            c.d.err("E007", b.line, b.col, u.fmt("`{s}` already exists ({s}); pick another name", .{ b.name, ast.at(prev.line) }));
+            c.d.err("E007", b.line, b.col, u.fmt("`{s}` is already a parameter ({s}); pick another name", .{ b.name, ast.at(prev.line) }));
+        } else if (prev.mutable) {
+            c.d.err("E007", b.line, b.col, u.fmt("`{s}` already exists ({s}); to change it write `{s} = ...`, or pick another name", .{ b.name, ast.at(prev.line), b.name }));
         } else {
-            c.d.err("E007", b.line, b.col, u.fmt("`{s}` ({s}) can't be changed; declare it with `var {s} = ...` if it must change", .{ b.name, ast.at(prev.line), b.name }));
+            c.d.err("E007", b.line, b.col, u.fmt("`{s}` already exists ({s}); pick another name", .{ b.name, ast.at(prev.line) }));
         }
         return;
     }
     if (ast.findConst(c.file, b.name) != null) {
-        c.d.err("E007", b.line, b.col, u.fmt("`{s}` is a `const` and can't be changed", .{b.name}));
+        c.d.err("E007", b.line, b.col, u.fmt("`{s}` is already a constant; pick another name", .{b.name}));
         return;
     }
     if (ast.findType(c.file, b.name) != null) {
         c.d.err("E007", b.line, b.col, u.fmt("`{s}` is a type; pick another name", .{b.name}));
         return;
     }
-    // `name = value` on a `let` assigns the global
     if (c.letIndex(b.name)) |i| {
-        const l = c.file.lets[i];
-        if (b.ty != null or b.mutable) {
-            c.d.err("E007", b.line, b.col, u.fmt("`{s}` is a global `let` ({s}); assign it with `{s} = ...` or pick another name", .{ b.name, ast.at(l.line), b.name }));
-        } else if (got) |g| if (!fits(l.ty, g, b.value)) {
-            c.d.err("E014", b.line, b.col, u.fmt("`let {s}` is `{s}`, but `{s}` is `{s}`{s}", .{ b.name, l.ty, b.value.text, g, mismatchHint(l.ty, g) }));
-        };
+        c.d.err("E007", b.line, b.col, u.fmt("`{s}` is already a global ({s}); to change it write `{s} = ...`, or pick another name", .{ b.name, ast.at(c.file.lets[i].line), b.name }));
         c.lets_used[i] = true;
         return;
     }
@@ -695,30 +1058,35 @@ fn checkBind(c: *Checker, b: ast.Bind) void {
         return;
     }
     var ty = b.ty orelse got;
-    if (ty != null and u.eql(ty.?, "[]")) {
-        c.d.err("E014", b.line, b.col, u.fmt("`[]` has no element type yet: write `{s}{s}: [T] = []`", .{ if (b.mutable) "var " else "", b.name }));
+    if (ty != null and u.eql(ty.?, "null")) {
+        c.d.err("E039", b.line, b.col, u.fmt("`null` has no type of its own: say what `{s}` may hold, as in `?int {s} = null`", .{ b.name, b.name }));
         ty = null;
     }
-    u.append(Local, &c.scope, .{ .name = b.name, .ty = ty, .line = b.line, .col = b.col, .is_param = false, .mutable = b.mutable });
+    if (ty != null and u.eql(ty.?, "[]")) {
+        c.d.err("E014", b.line, b.col, u.fmt("`[]` has no item type yet: write `[T] {s} = []`", .{b.name}));
+        ty = null;
+    }
+    u.append(Local, &c.scope, .{ .name = b.name, .ty = ty, .line = b.line, .col = b.col, .is_param = false, .mutable = !b.is_const, .is_const = b.is_const });
 }
 
-/// `target = v`, `target += v`: the root must be a `var` or a `let`.
+/// `target = v`, `target += v`: the root must be a local that isn't a
+/// constant, or a global.
 fn checkAssign(c: *Checker, a: ast.Assign) void {
-    var root = a.target;
-    while (root.kind == .field or root.kind == .index) root = root.lhs.?.*;
-    if (root.kind != .ident) {
+    const root = ast.rootName(a.target) orelse {
         c.d.err("E024", a.line, a.col, u.fmt("can't assign to `{s}`", .{a.target.text}));
         return;
-    }
-    if (c.lookup(root.text)) |loc| {
-        if (!loc.mutable) {
-            const what = if (loc.is_param) "a parameter" else "not a `var`";
-            c.d.err("E024", a.line, a.col, u.fmt("can't change `{s}`: `{s}` is {s}; declare it with `var {s} = ...`", .{ a.target.text, root.text, what, root.text }));
-        } else loc.assigned = true;
-    } else if (c.letIndex(root.text)) |i| {
+    };
+    if (c.lookup(root)) |loc| {
+        if (!loc.mutable) c.d.err("E024", a.line, a.col, u.fmt("can't change `{s}`: `{s}` is {s}", .{ a.target.text, root, whyFixed(loc.*) }));
+    } else if (c.letIndex(root)) |i| {
         c.lets_used[i] = true;
-    } else if (ast.findConst(c.file, root.text) != null) {
-        c.d.err("E024", a.line, a.col, u.fmt("can't change `{s}`: `{s}` is a `const`", .{ a.target.text, root.text }));
+    } else if (ast.findConst(c.file, root) != null) {
+        c.d.err("E024", a.line, a.col, u.fmt("can't change `{s}`: `{s}` is a constant", .{ a.target.text, root }));
+    } else if (a.target.kind == .ident and ast.findType(c.file, root) == null) {
+        _ = exprType(c, a.value, a.line, a.col);
+        const how = if (u.eql(a.op, "=")) u.fmt("; to declare it write `{s} := {s}`", .{ root, a.value.text }) else "";
+        c.d.err("E010", a.line, a.col, u.fmt("unknown name `{s}`{s}", .{ root, how }));
+        return;
     }
     const want = exprType(c, a.target, a.line, a.col) orelse {
         _ = exprType(c, a.value, a.line, a.col);
@@ -790,7 +1158,8 @@ fn checkReturn(c: *Checker, r: ast.Ret) void {
     if (r.value) |v| {
         c.has_value_return = true;
         if (!f.returnsValue()) {
-            c.d.err("E004", r.line, r.col, u.fmt("`{s}` has no return type, so `<` can't return a value; add `-> type` to the header", .{f.name}));
+            _ = exprType(c, v, r.line, r.col);
+            c.d.err("E004", r.line, r.col, u.fmt("a value alone on a line returns it, but `{s}` returns nothing: put the type first (`Type {s}(...)`), or keep the value with `name := {s}`", .{ f.name, f.name, v.text }));
             return;
         }
         const want = f.ret_type.?;
@@ -800,7 +1169,7 @@ fn checkReturn(c: *Checker, r: ast.Ret) void {
             }
         }
     } else if (f.returnsValue()) {
-        c.d.err("E005", r.line, r.col, u.fmt("`{s}` must return a `{s}` here", .{ f.name, f.ret_type.? }));
+        c.d.err("E005", r.line, r.col, u.fmt("`{s}` must return a `{s}` here: write the value alone on the line", .{ f.name, f.ret_type.? }));
     }
 }
 
@@ -810,7 +1179,7 @@ fn checkReturn(c: *Checker, r: ast.Ret) void {
 /// values, struct literals of constants, and operators on these.
 fn isConstant(c: *Checker, e: ast.Expr) bool {
     return switch (e.kind) {
-        .string, .int, .float, .boolean => true,
+        .string, .int, .float, .boolean, .null_lit => true,
         .ident => ast.findConst(c.file, e.text) != null,
         .field => e.lhs.?.kind == .ident and ast.findType(c.file, e.lhs.?.text) != null,
         .struct_lit => blk: {
@@ -826,6 +1195,29 @@ fn isConstant(c: *Checker, e: ast.Expr) bool {
     };
 }
 
+/// `extern T name(...)`: a C function. Its types must be ones that cross to C.
+fn checkExtern(c: *Checker, f: ast.Fn) void {
+    if (c.cfg.c_headers.len == 0 and c.cfg.deps.len == 0) {
+        c.d.err("E040", f.line, f.col, u.fmt("`extern {s}` is a C function, but .yumconfig names no C code: add `c_headers = file.h` (and `c_include`, `c_sources`), or `deps`", .{f.name}));
+    }
+    if (!u.eql(c.cfg.target, "zig") and !u.eql(c.cfg.target, "c")) c.d.err("E040", f.line, f.col, "`extern` needs target = zig or target = c");
+    for (f.params, 0..) |p, i| {
+        for (f.params[0..i]) |o| if (u.eql(o.name, p.name)) c.d.err("E007", p.line, p.col, u.fmt("parameter `{s}` appears twice", .{p.name}));
+        if (!checkType(c, p.ty, p.line, p.col)) continue;
+        const k = ast.cKind(c.file, p.ty);
+        if (k == null or k.? == .void or k.? == .@"struct") {
+            c.d.err("E040", p.line, p.col, u.fmt("`{s} {s}` can't be passed to C: an `extern` function takes numbers, bool, str, enums and `extern type` values", .{ p.ty, p.name }));
+        }
+    }
+    if (f.ret_type) |t| {
+        if (!checkType(c, t, f.line, f.col)) return;
+        const k = ast.cKind(c.file, t);
+        if (k == null or k.? == .@"struct") {
+            c.d.err("E040", f.line, f.col, u.fmt("`extern {s}` can't return `{s}`: C gives back numbers, bool, str, enums and `extern type` values", .{ f.name, t }));
+        }
+    }
+}
+
 /// Types, constants and globals.
 fn checkDecls(c: *Checker) void {
     const file = c.file;
@@ -834,7 +1226,7 @@ fn checkDecls(c: *Checker) void {
         for (builtin_types) |bt| if (u.eql(bt, td.name)) c.d.err("E007", td.line, td.col, u.fmt("`{s}` is a built-in type", .{td.name}));
         if (file.findFn(td.name) != null) c.d.err("E007", td.line, td.col, u.fmt("`{s}` is both a type and a function", .{td.name}));
         if (td.kind == .@"opaque") {
-            if (td.desc == null) c.d.warn("W102", td.line, td.col, u.fmt("say what `type {s}` is (`type {s} | ...`) so the AI knows what to define", .{ td.name, td.name }));
+            if (td.desc == null and !td.is_extern) c.d.warn("W102", td.line, td.col, u.fmt("say what `type {s}` is (`type {s} | ...`) so the AI knows what to define", .{ td.name, td.name }));
             continue;
         }
         if (td.fields.len == 0) c.d.err("E001", td.line, td.col, u.fmt("{s} `{s}` is empty", .{ @tagName(td.kind), td.name }));
@@ -855,20 +1247,20 @@ fn checkDecls(c: *Checker) void {
         if (td.kind == .@"struct") checkCycle(c, td, td.name, 0);
     }
     for (file.consts, 0..) |k, i| {
-        for (file.consts[0..i]) |o| if (u.eql(o.name, k.name)) c.d.err("E007", k.line, k.col, u.fmt("`const {s}` is already declared on {s}", .{ k.name, ast.at(o.line) }));
+        for (file.consts[0..i]) |o| if (u.eql(o.name, k.name)) c.d.err("E007", k.line, k.col, u.fmt("the constant `{s}` is already declared on {s}", .{ k.name, ast.at(o.line) }));
         if (file.findLet(k.name) != null or file.findFn(k.name) != null) c.d.err("E007", k.line, k.col, u.fmt("`{s}` is declared twice", .{k.name}));
-        if (!checkType(c, k.ty, k.line, k.col)) continue;
-        if (!isConstant(c, k.value)) c.d.err("E026", k.line, k.col, u.fmt("`const {s}` must be computable while compiling (no calls); use `let` for a value set at run time", .{k.name}));
+        if (u.eql(k.ty, "?") or !checkType(c, k.ty, k.line, k.col)) continue;
+        if (!isConstant(c, k.value)) c.d.err("E026", k.line, k.col, u.fmt("the constant `{s}` must be computable while compiling (no calls); use a global (`Type name`) for a value set at run time", .{k.name}));
         if (exprType(c, k.value, k.line, k.col)) |got| if (!fits(k.ty, got, k.value)) {
-            c.d.err("E014", k.line, k.col, u.fmt("`const {s}` is `{s}`, but `{s}` is `{s}`{s}", .{ k.name, k.ty, k.value.text, got, mismatchHint(k.ty, got) }));
+            c.d.err("E014", k.line, k.col, u.fmt("the constant `{s}` is `{s}`, but `{s}` is `{s}`{s}", .{ k.name, k.ty, k.value.text, got, mismatchHint(k.ty, got) }));
         };
     }
     for (file.lets) |l| {
         if (!checkType(c, l.ty, l.line, l.col)) continue;
         const v = l.value orelse continue;
-        if (!isConstant(c, v)) c.d.err("E026", l.line, l.col, u.fmt("the starting value of `let {s}` must be a constant; set it at run time in a function instead", .{l.name}));
+        if (!isConstant(c, v)) c.d.err("E026", l.line, l.col, u.fmt("the starting value of the global `{s}` must be a constant; set it at run time in a function instead", .{l.name}));
         if (exprType(c, v, l.line, l.col)) |got| if (!fits(l.ty, got, v)) {
-            c.d.err("E014", l.line, l.col, u.fmt("`let {s}` is `{s}`, but `{s}` is `{s}`{s}", .{ l.name, l.ty, v.text, got, mismatchHint(l.ty, got) }));
+            c.d.err("E014", l.line, l.col, u.fmt("the global `{s}` is `{s}`, but `{s}` is `{s}`{s}", .{ l.name, l.ty, v.text, got, mismatchHint(l.ty, got) }));
         };
     }
 }
@@ -889,26 +1281,46 @@ fn checkCycle(c: *Checker, root: ast.TypeDecl, name: []const u8, depth: usize) v
     }
 }
 
-fn checkIf(c: *Checker, f: ast.If) void {
-    switch (f.cond) {
-        .expr => |e| if (exprType(c, e, f.line, f.col + 3)) |t| {
-            if (!isBool(t)) c.d.err("E014", f.line, f.col + 3, u.fmt("an `if` condition must be `bool`, but `{s}` is `{s}`", .{ e.text, t }));
+fn checkCondOf(c: *Checker, cond: ast.Cond, line: u32, col: u32, what: []const u8) void {
+    switch (cond) {
+        .expr => |e| {
+            if (exprType(c, e, line, col)) |t| {
+                if (!isBool(t)) c.d.err("E014", line, col, u.fmt("an `{s}` condition must be `bool`, but `{s}` is `{s}`", .{ what, e.text, t }));
+            }
+            checkCondTruth(c, e, line, col, what);
         },
         .prose => |text| {
-            checkWords(c, text, f.line, f.col);
-            checkTicks(c, text, f.line, f.col);
+            checkWords(c, text, line, col);
+            checkTicks(c, text, line, col);
             c.useWords(text);
         },
     }
-    if (f.cond == .expr) checkCondTruth(c, f.cond.expr, f.line, f.col + 3, "if");
-    if (!f.chained) checkChain(c, f);
+}
+
+fn checkIf(c: *Checker, f: ast.If) void {
+    const mark = c.scope.items.len;
+    if (f.bind) |name| {
+        // `if name := maybe {`: the value of a `?T`, when there is one
+        var payload: ?[]const u8 = null;
+        if (exprType(c, f.cond.expr, f.line, f.col + 3)) |t| {
+            const b = if (t.len > 0 and t[0] == '!') t[1..] else t; // a call that can fail: its error goes on, as anywhere
+            if (b.len > 0 and b[0] == '?') payload = b[1..] else c.d.err("E038", f.line, f.col, u.fmt("`if {s} := ...` takes the value out of a `?T`, but `{s}` is `{s}`, which is never null", .{ name, f.cond.expr.text, b }));
+        }
+        if (c.lookup(name) != null or c.file.findLet(name) != null or ast.findConst(c.file, name) != null or c.file.findFn(name) != null) {
+            c.d.err("E007", f.line, f.col, u.fmt("`{s}` already exists; pick another name", .{name}));
+        }
+        u.append(Local, &c.scope, .{ .name = name, .ty = payload, .line = f.line, .col = f.col, .is_param = false, .is_some = true });
+    } else checkCondOf(c, f.cond, f.line, f.col + 3, "if");
+    if (f.unless) |un| checkCondOf(c, un, f.line, f.col, "unless");
+    if (!f.chained and f.bind == null) checkChain(c, f);
     checkBlock(c, f.then);
+    c.popScope(mark); // the value is only there in its own branch
     if (f.else_body) |eb| checkBlock(c, eb);
 }
 
 /// Types a law can range over: yumc enumerates edge values and samples for them.
 pub fn quantifiable(t: []const u8) bool {
-    return u.eql(t, "int") or u.eql(t, "float") or u.eql(t, "bool") or u.eql(t, "str");
+    return ast.isInt(t) or u.eql(t, "float") or u.eql(t, "bool") or u.eql(t, "str");
 }
 
 /// Names in a law must be parameters (which the law ranges over) or lets:
@@ -917,9 +1329,9 @@ fn checkLawNames(c: *Checker, e: ast.Expr, l: ast.Law) void {
     switch (e.kind) {
         .ident => if (c.lookup(e.text)) |loc| {
             if (!loc.is_param) {
-                c.d.err("E010", l.line, l.col, u.fmt("a law can only use the function's parameters and lets, not the local `{s}`", .{e.text}));
-            } else if (loc.ty) |t| if (!quantifiable(t)) {
-                c.d.err("E016", l.line, l.col, u.fmt("a law can't range over `{s}: {s}`; laws range over int, float, bool and str parameters", .{ e.text, t }));
+                c.d.err("E010", l.line, l.col, u.fmt("a law can only use the function's parameters and globals, not the local `{s}`", .{e.text}));
+            } else if (loc.ty) |t| if (!quantifiable(t) and !(if (userType(c, t)) |td| td.kind == .@"enum" and t[0] != '?' and t[0] != '[' else false)) {
+                c.d.err("E016", l.line, l.col, u.fmt("a law can't range over `{s} {s}`; laws range over integer, float, bool, str and enum parameters", .{ t, e.text }));
             };
         },
         .call => for (e.call.?.args) |a| checkLawNames(c, a, l),
@@ -951,14 +1363,14 @@ fn checkLaw(c: *Checker, l: ast.Law) void {
 }
 
 
-/// E010: every `name` in backticks must be a parameter, local, `let` or function.
+/// E010: every `name` in backticks must be a parameter, local, global or function.
 fn checkTicks(c: *Checker, text: []const u8, line: u32, col: u32) void {
     var i: usize = 0;
     while (std.mem.indexOfScalarPos(u8, text, i, '`')) |open| {
         const close = std.mem.indexOfScalarPos(u8, text, open + 1, '`') orelse return;
         const name = text[open + 1 .. close];
         if (u.isIdent(name) and !c.use(name) and c.file.findFn(name) == null) {
-            c.d.err("E010", line, col + @as(u32, @intCast(open)), u.fmt("`{s}` in backticks is not a parameter, local, `let` or function", .{name}));
+            c.d.err("E010", line, col + @as(u32, @intCast(open)), u.fmt("`{s}` in backticks is not a parameter, local, global or function", .{name}));
         }
         i = close + 1;
     }
@@ -1026,14 +1438,15 @@ fn isIntExpr(c: *Checker, e: ast.Expr) bool {
     return switch (e.kind) {
         .int => true,
         .ident => blk: {
-            if (c.lookup(e.text)) |loc| break :blk loc.ty != null and u.eql(loc.ty.?, "int");
-            if (c.file.findLet(e.text)) |l| break :blk u.eql(l.ty, "int");
+            if (c.lookup(e.text)) |loc| break :blk loc.ty != null and ast.isInt(loc.ty.?);
+            if (c.file.findLet(e.text)) |l| break :blk ast.isInt(l.ty);
+            if (ast.findConst(c.file, e.text)) |k| break :blk ast.isInt(k.ty);
             break :blk false;
         },
         .call => blk: {
             const f = c.file.findFn(e.call.?.name) orelse break :blk false;
             const rt = f.ret_type orelse break :blk false;
-            break :blk u.eql(rt, "int") or u.eql(rt, "!int");
+            break :blk ast.isInt(rt);
         },
         .unary => isIntExpr(c, e.lhs.?.*),
         .binary => !u.eql(e.op, "/") and isIntExpr(c, e.lhs.?.*) and isIntExpr(c, e.rhs.?.*),
@@ -1056,7 +1469,7 @@ fn checkChain(c: *Checker, first: ast.If) void {
     var lines: std.ArrayList(u32) = .empty;
     var cur = first;
     while (true) {
-        if (cur.cond != .expr) return;
+        if (cur.cond != .expr or cur.bind != null) return;
         u.append(ast.Expr, &conds, cur.cond.expr);
         u.append(u32, &lines, cur.line);
         const eb = cur.else_body orelse break;
@@ -1163,7 +1576,18 @@ fn hasBreak(stmts: []const ast.Stmt) bool {
 }
 
 fn checkWhile(c: *Checker, w: ast.While) void {
-    switch (w.cond) {
+    const mark = c.scope.items.len;
+    if (w.bind) |name| {
+        var payload: ?[]const u8 = null;
+        if (exprType(c, w.cond.expr, w.line, w.col + 6)) |t| {
+            const b = if (t.len > 0 and t[0] == '!') t[1..] else t;
+            if (b.len > 0 and b[0] == '?') payload = b[1..] else c.d.err("E038", w.line, w.col, u.fmt("`while {s} := ...` loops while a `?T` has a value, but `{s}` is `{s}`, which is never null", .{ name, w.cond.expr.text, b }));
+        }
+        if (c.lookup(name) != null or c.file.findLet(name) != null or ast.findConst(c.file, name) != null or c.file.findFn(name) != null) {
+            c.d.err("E007", w.line, w.col, u.fmt("`{s}` already exists; pick another name", .{name}));
+        }
+        u.append(Local, &c.scope, .{ .name = name, .ty = payload, .line = w.line, .col = w.col, .is_param = false, .is_some = true });
+    } else switch (w.cond) {
         .expr => |e| {
             if (exprType(c, e, w.line, w.col + 6)) |t| {
                 if (!isBool(t)) c.d.err("E014", w.line, w.col + 6, u.fmt("a `while` condition must be `bool`, but `{s}` is `{s}`", .{ e.text, t }));
@@ -1180,18 +1604,26 @@ fn checkWhile(c: *Checker, w: ast.While) void {
     c.loop_depth += 1;
     checkBlock(c, w.body);
     c.loop_depth -= 1;
+    c.popScope(mark);
 }
 
 fn checkFor(c: *Checker, f: ast.For) void {
     var elem: ?[]const u8 = null;
     if (f.range_end) |end| {
+        var meet: ?[]const u8 = "int";
         for ([_]ast.Expr{ f.iter, end }) |e| {
             if (exprType(c, e, f.line, f.col)) |t| {
-                if (!u.eql(baseType(t), "int")) c.d.err("E014", f.line, f.col, u.fmt("a range `lo..hi` needs `int` bounds, but `{s}` is `{s}`", .{ e.text, t }));
+                if (!ast.isInt(t)) {
+                    const what = if (u.eql(f.name, "_") and u.eql(f.iter.text, "0")) "`for n {` needs a whole number of times" else "a range `lo..hi` needs integer bounds";
+                    c.d.err("E014", f.line, f.col, u.fmt("{s}, but `{s}` is `{s}`", .{ what, e.text, t }));
+                } else if (meet) |m| {
+                    meet = ast.unify(m, t);
+                    if (meet == null) c.d.err("E014", f.line, f.col, u.fmt("the range `{s}..{s}` mixes `{s}` and `{s}`; convert one bound", .{ f.iter.text, end.text, m, baseType(t) }));
+                }
             }
         }
-        elem = "int";
-        if (f.iter.kind == .int and end.kind == .int) {
+        elem = meet orelse "int";
+        if (f.iter.kind == .int and end.kind == .int and !u.eql(f.name, "_")) {
             const lo = std.fmt.parseInt(i64, f.iter.text, 10) catch 0;
             const hi = std.fmt.parseInt(i64, end.text, 10) catch 0;
             if (hi <= lo) c.d.warn("W115", f.line, f.col, u.fmt("`{d}..{d}` is empty (the end is excluded), so the loop never runs", .{ lo, hi }));
@@ -1199,8 +1631,11 @@ fn checkFor(c: *Checker, f: ast.For) void {
     } else if (exprType(c, f.iter, f.line, f.col)) |t| {
         if (listElem(t)) |e| {
             elem = e;
+        } else if (ast.isInt(t)) {
+            // `for i in n {` counts from 0 up to n
+            elem = baseType(t);
         } else {
-            c.d.err("E014", f.line, f.col, u.fmt("`for` goes over a list `[T]` or a range `lo..hi`, but `{s}` is `{s}`", .{ f.iter.text, t }));
+            c.d.err("E014", f.line, f.col, u.fmt("`for` goes over a list `[T]`, a number `n` or a range `lo..hi`, but `{s}` is `{s}`", .{ f.iter.text, t }));
         }
     }
     const mark = c.scope.items.len;

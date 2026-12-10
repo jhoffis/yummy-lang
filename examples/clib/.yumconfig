@@ -1,0 +1,5 @@
+# clib example: a Yum library that a C program links (see ../README.md)
+target = zig
+main   = rules.yum
+kind   = lib                # zig-out/lib/librules.a and zig-out/include/rules.h
+prefix = yum_               # before every C name, so nothing collides

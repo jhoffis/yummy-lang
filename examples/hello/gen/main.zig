@@ -17,22 +17,26 @@ pub const NAME: []const u8 = "Yum";
 // yum:compiled
 // yum:L6
 pub fn greet(who: []const u8, times: i64) void {
-    {
+    { // L7
         const yum_end7: i64 = times;
         var i: i64 = 0;
         while (i < yum_end7) : (i += 1) {
-            std.debug.print("{s} {s} {s} {d}\n", .{ "Hello,", who, "#", (i + 1) });
+            std.debug.print("{s} {s} {s} {d}\n", .{ "Hello,", who, "#", (i + 1) }); // L8
         }
     }
-    return;
 }
 // yum:end fn greet
 
 // yum:begin fn main
 // yum:compiled
-// yum:L13
-pub fn main() void {
-    greet(NAME, 3);
-    return;
+// yum:L14
+pub fn main(yum_init: std.process.Init) void {
+    const args: std.ArrayList([]const u8) = yum_args: { var yum_a: std.ArrayList([]const u8) = .empty; const yum_raw = yum_init.minimal.args.toSlice(std.heap.page_allocator) catch @panic("out of memory"); for (yum_raw[@min(1, yum_raw.len)..]) |yum_arg| yum_a.append(std.heap.page_allocator, yum_arg) catch @panic("out of memory"); break :yum_args yum_a; };
+    if ((@as(i64, @intCast(args.items.len)) == 0)) { // L15
+        greet(NAME, 3); // L16
+    }
+    for (args.items) |who| { // L18
+        greet(who, 1); // L19
+    }
 }
 // yum:end fn main

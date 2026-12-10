@@ -1,0 +1,20 @@
+// Files and folders with the built-in functions. No `|` lines: no AI, no cost.
+// Everything that can fail returns `!T`, so `main` is `!void` too.
+
+!void main {
+    make_folder("scratch/notes");
+    write_file("scratch/notes/todo.txt", "buy flour\n");
+    append_file("scratch/notes/todo.txt", "bake bread\n");
+    write_file("scratch/hello.txt", "hi\n");
+
+    print(read_file("scratch/notes/todo.txt"));
+    for name in list_folder("scratch") {
+        print("in scratch:", name);
+    }
+
+    delete_file("scratch/hello.txt");
+    print("hello.txt still there?", file_exists("scratch/hello.txt"));
+
+    delete_folder("scratch");
+    print("scratch still there?", file_exists("scratch"));
+}

@@ -1,16 +1,21 @@
 // The smallest useful Yum program. It has no `|` lines, so yumc compiles all
 // of it by itself: no AI call, no cost.
 
-const NAME: str = "Yum"
+NAME :: "Yum";
 
-fn greet(who: str, times: int) {
-    for i in 0..times {
-        print("Hello,", who, "#", i + 1)
+greet(str who, int times) {
+    for i in times {
+        print("Hello,", who, "#", i + 1);
     }
-    <
 }
 
-fn main() {
-    greet(NAME, 3)
-    <
+// `args` holds the command-line arguments (a [str], without the program's
+// own name). Try: yumc run -- Ada Linus
+main(args) {
+    if len(args) == 0 {
+        greet(NAME, 3);
+    }
+    for who in args {
+        greet(who, 1);
+    }
 }

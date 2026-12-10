@@ -6,19 +6,19 @@
   "fns": [
     {
       "name": "greet",
-      "hash": "e9297a35459529b7",
-      "gen_hash": "2fd37326a557c2fc",
-      "canon": "fn greet(who: str, times: int) {\n    for i in 0..times {\n        print(\"Hello,\", who, \"#\", i + 1)\n    }\n    <\n}\n",
-      "gen_canon": "fn greet(who: str, times: int) {\n    for i in 0..times {\n        print(\"Hello,\", who, \"#\", i + 1)\n    }\n    <\n}\n",
+      "hash": "7e2a6add90adf530",
+      "gen_hash": "26a4d1eb62fa3e75",
+      "canon": "greet(str who, int times) {1\nfor i in times {2\nprint(\"Hello,\", who, \"#\", i + 1)\n}2\n}1\n",
+      "gen_canon": "greet(str who, int times) {1\nfor i in times {2\nprint(\"Hello,\", who, \"#\", i + 1)\n}2\n}1\n",
       "gen_ctx": "3fe613e0b5694955"
     },
     {
       "name": "main",
-      "hash": "f4989544563fec4d",
-      "gen_hash": "4628f3881e04f6fe",
-      "canon": "fn main() {\n    greet(NAME, 3)\n    <\n}\n",
-      "gen_canon": "fn main() {\n    greet(NAME, 3)\n    <\n}\n",
-      "gen_ctx": "5422c2047a80a661"
+      "hash": "44de484a611eb6f8",
+      "gen_hash": "9e92a2e8e74f592c",
+      "canon": "main([str] args) {1\nif len(args) == 0 {2\ngreet(NAME, 3)\n}2\nfor who in args {2\ngreet(who, 1)\n}2\n}1\n",
+      "gen_canon": "main([str] args) {1\nif len(args) == 0 {2\ngreet(NAME, 3)\n}2\nfor who in args {2\ngreet(who, 1)\n}2\n}1\n",
+      "gen_ctx": "c729b4fb1f4ed287"
     }
   ]
 }

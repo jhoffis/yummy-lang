@@ -6,35 +6,35 @@
   "fns": [
     {
       "name": "heal",
-      "hash": "a3d5de110aca286e",
-      "gen_hash": "37e12deedd4f2889",
-      "canon": "fn heal(h: Hero, amount: int) -> Hero {\n    law heal(Hero{ name: \"a\", class: Class.mage, hp: 10 }, amount).hp <= MAX_HP given amount >= 0\n    var out = h\n    out.hp += amount\n    if out.hp > MAX_HP {\n        out.hp = MAX_HP\n    }\n    < out\n}\n",
-      "gen_canon": "fn heal(h: Hero, amount: int) -> Hero {\n    law heal(Hero{ name: \"a\", class: Class.mage, hp: 10 }, amount).hp <= MAX_HP given amount >= 0\n    var out = h\n    out.hp += amount\n    if out.hp > MAX_HP {\n        out.hp = MAX_HP\n    }\n    < out\n}\n",
-      "gen_ctx": "d7d221d67612de85"
+      "hash": "0c71c69cece65725",
+      "gen_hash": "6fd26a03b571751d",
+      "canon": "Hero heal(Hero h, int amount) {1\nlaw heal(Hero{ name: \"a\", class: Class.mage, hp: 10 }, amount).hp <= MAX_HP given amount >= 0\nout := h\nout.hp = min(out.hp + amount, MAX_HP)\nout\n}1\n",
+      "gen_canon": "Hero heal(Hero h, int amount) {1\nlaw heal(Hero{ name: \"a\", class: Class.mage, hp: 10 }, amount).hp <= MAX_HP given amount >= 0\nout := h\nout.hp = min(out.hp + amount, MAX_HP)\nout\n}1\n",
+      "gen_ctx": "0ed2f5deb7f18512"
     },
     {
       "name": "open_chest",
-      "hash": "3b3d64a7d7f56a38",
-      "gen_hash": "ebb40691f2bf7aed",
-      "canon": "fn open_chest(h: Hero, loot: Loot) -> Hero {\n    var out = h\n    match loot {\n        coins(n) {\n            out.gold += n\n        }\n        potion(amount) {\n            out = heal(out, amount)\n        }\n        item(name) {\n            append(out.bag, name)\n        }\n        nothing {\n            print(\"The chest is empty.\")\n        }\n    }\n    turns += 1\n    < out\n}\n",
-      "gen_canon": "fn open_chest(h: Hero, loot: Loot) -> Hero {\n    var out = h\n    match loot {\n        coins(n) {\n            out.gold += n\n        }\n        potion(amount) {\n            out = heal(out, amount)\n        }\n        item(name) {\n            append(out.bag, name)\n        }\n        nothing {\n            print(\"The chest is empty.\")\n        }\n    }\n    turns += 1\n    < out\n}\n",
-      "gen_ctx": "bf3c2d7b94d2f5f1"
+      "hash": "2db9332318353133",
+      "gen_hash": "065b8ec44eaeb1db",
+      "canon": "Hero open_chest(Hero h, Loot loot) {1\nout := h\nmatch loot {2\ncoins(n) {3\nout.gold += n\n}3\npotion(amount) {3\nout = heal(out, amount)\n}3\nitem(name) {3\nappend(out.bag, name)\n}3\nnothing {3\nprint(\"The chest is empty.\")\n}3\n}2\nturns += 1\nout\n}1\n",
+      "gen_canon": "Hero open_chest(Hero h, Loot loot) {1\nout := h\nmatch loot {2\ncoins(n) {3\nout.gold += n\n}3\npotion(amount) {3\nout = heal(out, amount)\n}3\nitem(name) {3\nappend(out.bag, name)\n}3\nnothing {3\nprint(\"The chest is empty.\")\n}3\n}2\nturns += 1\nout\n}1\n",
+      "gen_ctx": "7e6d7cc8643b1718"
     },
     {
       "name": "title",
-      "hash": "5e148b575bfc8081",
-      "gen_hash": "a7427b9ad7ccd9ec",
-      "canon": "fn title(c: Class) -> str {\n    match c {\n        warrior {\n            < \"the Brave\"\n        }\n        mage {\n            < \"the Wise\"\n        }\n        rogue {\n            < \"the Quick\"\n        }\n    }\n}\n",
-      "gen_canon": "fn title(c: Class) -> str {\n    match c {\n        warrior {\n            < \"the Brave\"\n        }\n        mage {\n            < \"the Wise\"\n        }\n        rogue {\n            < \"the Quick\"\n        }\n    }\n}\n",
-      "gen_ctx": "9f1264e2bbc678ef"
+      "hash": "2546a3c20457e855",
+      "gen_hash": "8a0521edf981dad6",
+      "canon": "str title(Class c) {1\nmatch c {2\nwarrior {3\n\"the Brave\"\n}3\nmage {3\n\"the Wise\"\n}3\nrogue {3\n\"the Quick\"\n}3\n}2\n}1\n",
+      "gen_canon": "str title(Class c) {1\nmatch c {2\nwarrior {3\n\"the Brave\"\n}3\nmage {3\n\"the Wise\"\n}3\nrogue {3\n\"the Quick\"\n}3\n}2\n}1\n",
+      "gen_ctx": "68c1a2968e057e16"
     },
     {
       "name": "main",
-      "hash": "7e2fa92de1d08b73",
-      "gen_hash": "9f3765e7a3224733",
-      "canon": "fn main() {\n    ~ tone: dramatic fantasy narrator\n    var hero = Hero{ name: \"Ayla\", class: Class.rogue, hp: 40 }\n    chests: [Loot] = [Loot.coins(25), Loot.potion(80), Loot.item(\"rope\"), Loot.nothing, Loot.item(\"lantern\")]\n    for loot in chests {\n        hero = open_chest(hero, loot)\n    }\n    print(hero.name, title(hero.class), \"hp:\", hero.hp, \"gold:\", hero.gold, \"items:\", len(hero.bag), \"chests:\", turns)\n    | announce the hero's haul in one sentence, naming the items in `hero`'s bag\n    <\n}\n",
-      "gen_canon": "fn main() {\n    ~ tone: dramatic fantasy narrator\n    var hero = Hero{ name: \"Ayla\", class: Class.rogue, hp: 40 }\n    chests: [Loot] = [Loot.coins(25), Loot.potion(80), Loot.item(\"rope\"), Loot.nothing, Loot.item(\"lantern\")]\n    for loot in chests {\n        hero = open_chest(hero, loot)\n    }\n    print(hero.name, title(hero.class), \"hp:\", hero.hp, \"gold:\", hero.gold, \"items:\", len(hero.bag), \"chests:\", turns)\n    | announce the hero's haul in one sentence, naming the items in `hero`'s bag\n    <\n}\n",
-      "gen_ctx": "e1dcc8064444fbba"
+      "hash": "d922bd96cc37cac3",
+      "gen_hash": "5c9264dfe9282704",
+      "canon": "main() {1\n~ tone: dramatic fantasy narrator\nhero := Hero{ name: \"Ayla\", class: Class.rogue, hp: 40 }\n[Loot] chests = [Loot.coins(25), Loot.potion(80), Loot.item(\"rope\"), Loot.nothing, Loot.item(\"lantern\")]\nfor loot in chests {2\nhero = open_chest(hero, loot)\n}2\nprint(hero.name, title(hero.class), \"hp:\", hero.hp, \"gold:\", hero.gold, \"items:\", len(hero.bag), \"chests:\", turns)\n| announce the hero's haul in one sentence, naming the items in hero's bag\n}1\n",
+      "gen_canon": "main() {1\n~ tone: dramatic fantasy narrator\nhero := Hero{ name: \"Ayla\", class: Class.rogue, hp: 40 }\n[Loot] chests = [Loot.coins(25), Loot.potion(80), Loot.item(\"rope\"), Loot.nothing, Loot.item(\"lantern\")]\nfor loot in chests {2\nhero = open_chest(hero, loot)\n}2\nprint(hero.name, title(hero.class), \"hp:\", hero.hp, \"gold:\", hero.gold, \"items:\", len(hero.bag), \"chests:\", turns)\n| announce the hero's haul in one sentence, naming the items in hero's bag\n}1\n",
+      "gen_ctx": "5f089b06af4b2424"
     }
   ]
 }

@@ -6,19 +6,19 @@
   "fns": [
     {
       "name": "grow",
-      "hash": "26fb64011e394b9a",
-      "gen_hash": "c4c805f31eba848b",
-      "canon": "fn grow(plants: int, weeks: int) -> int {\n    var count = plants\n    for _ in 0..weeks {\n        count += 1\n        days += 7\n    }\n    < count\n}\n",
-      "gen_canon": "fn grow(plants: int, weeks: int) -> int {\n    var count = plants\n    for _ in 0..weeks {\n        count += 1\n        days += 7\n    }\n    < count\n}\n",
+      "hash": "f7eea1fe11a7fb2e",
+      "gen_hash": "b120b55e978820f7",
+      "canon": "u32 grow(int plants, int weeks) {1\ncount := plants\ninc :: 1\nfor weeks {2\ncount += inc\ndays += 7\n}2\ncount\n}1\n",
+      "gen_canon": "u32 grow(int plants, int weeks) {1\ncount := plants\ninc :: 1\nfor weeks {2\ncount += inc\ndays += 7\n}2\ncount\n}1\n",
       "gen_ctx": "a6c8250b2d469668"
     },
     {
       "name": "main",
-      "hash": "fb7f1c5a0102860b",
-      "gen_hash": "885e22abc0d87c27",
-      "canon": "fn main() {\n    n = grow(2, 3)\n    print(\"plants:\", n, \"days:\", days)\n    | draw a small ascii-art flower for each of the `n` plants, side by side\n    | wish the gardener a good day\n    if | `days` is more than two weeks {\n        print(\"Time to harvest.\")\n    } else {\n        print(\"Keep watering.\")\n    }\n    <\n}\n",
-      "gen_canon": "fn main() {\n    n = grow(2, 3)\n    print(\"plants:\", n, \"days:\", days)\n    | draw a small ascii-art flower for each of the `n` plants, side by side\n    | wish the gardener a good day\n    if | `days` is more than two weeks {\n        print(\"Time to harvest.\")\n    } else {\n        print(\"Keep watering.\")\n    }\n    <\n}\n",
-      "gen_ctx": "23ed31a65ce1b6f9"
+      "hash": "1f3a4dbe8c405b81",
+      "gen_hash": "d4b6e42dcc30e95e",
+      "canon": "main() {1\nn := grow(2, 3)\nprint(\"plants:\", n, \"days:\", days)\n| draw a small ascii-art flower for each of the n plants, side by side\n| wish the gardener a good day\n§ the poem below goes in a text box, so no longer than 40 characters per line\n| then write a two-line poem about the garden that mentions how many days it has been growing\nif | days is more than two weeks {2\nprint(\"Time to harvest.\")\n}2 else {2\nprint(\"Keep watering.\")\n}2 unless | today is saturday\n}1\n",
+      "gen_canon": "main() {1\nn := grow(2, 3)\nprint(\"plants:\", n, \"days:\", days)\n| draw a small ascii-art flower for each of the n plants, side by side\n| wish the gardener a good day\n§ the poem below goes in a text box, so no longer than 40 characters per line\n| then write a two-line poem about the garden that mentions how many days it has been growing\nif | days is more than two weeks {2\nprint(\"Time to harvest.\")\n}2 else {2\nprint(\"Keep watering.\")\n}2 unless | today is saturday\n}1\n",
+      "gen_ctx": "77d20dfcd636f1af"
     }
   ]
 }

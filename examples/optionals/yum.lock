@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "source": "optionals.yum",
+  "target": "zig",
+  "prelude_hash": "3779de35844522cd",
+  "fns": [
+    {
+      "name": "index_of",
+      "hash": "ba41583b2b42a6d5",
+      "gen_hash": "3e80ec58bb32525b",
+      "canon": "?int index_of([int] xs, int want) {1\nlookups += 1\nfor i in 0..len(xs) {2\nif xs[i] == want {3\ni\n}3\n}2\nnull\n}1\n",
+      "gen_canon": "?int index_of([int] xs, int want) {1\nlookups += 1\nfor i in 0..len(xs) {2\nif xs[i] == want {3\ni\n}3\n}2\nnull\n}1\n",
+      "gen_ctx": "db82ba9b4426ee19"
+    },
+    {
+      "name": "first_line",
+      "hash": "a27468cb9e2f9577",
+      "gen_hash": "c9bc62cf1abc4de0",
+      "canon": "!?str first_line(str path) {1\nif !file_exists(path) {2\nnull\n}2\nlines := split(read_file(path), \"\\n\")\nlines[0]\n}1\n",
+      "gen_canon": "!?str first_line(str path) {1\nif !file_exists(path) {2\nnull\n}2\nlines := split(read_file(path), \"\\n\")\nlines[0]\n}1\n",
+      "gen_ctx": "db82ba9b4426ee19"
+    },
+    {
+      "name": "describe",
+      "hash": "5b947322485f2c44",
+      "gen_hash": "db2c3e70719ecf95",
+      "canon": "str describe([int] xs, int want) {1\nif at := index_of(xs, want) {2\n\"found at \" + str(at)\n}2 else if other := index_of(xs, want + 1) {2\n\"the next one is at \" + str(other)\n}2 else {2\n\"nothing\"\n}2\n}1\n",
+      "gen_canon": "str describe([int] xs, int want) {1\nif at := index_of(xs, want) {2\n\"found at \" + str(at)\n}2 else if other := index_of(xs, want + 1) {2\n\"the next one is at \" + str(other)\n}2 else {2\n\"nothing\"\n}2\n}1\n",
+      "gen_ctx": "2879288691f7c872"
+    },
+    {
+      "name": "main",
+      "hash": "b671148296a2e166",
+      "gen_hash": "fb9bf5f8a28796fe",
+      "canon": "!void main() {1\nxs := [4, 8, 15]\nprint(describe(xs, 8))\nprint(describe(xs, 14))\nprint(describe(xs, 99))\nprint(index_of(xs, 4) orelse index_of(xs, 8) orelse -1, \"lookups so far:\", lookups)\nif n := to_int(\"42\") {2\nprint(\"a number:\", n + 1)\n}2\nif n := to_int(\"x42\") {2\nprint(\"never\", n)\n}2 else {2\nprint(\"x42 is not a number\")\n}2\nhero := Hero{ name: \"Ayla\" }\nprint(hero.name, \"pet:\", hero.pet_age orelse 0)\nowner := Hero{ name: \"Bren\", pet_age: 3 }\nif age := owner.pet_age {2\nprint(owner.name, \"has a pet aged\", age)\n}2\nwrite_file(\"note.txt\", \"first\\nsecond\\n\")\nif line := first_line(\"note.txt\") {2\nprint(\"line:\", line)\n}2\ndelete_file(\"note.txt\")\nif line := first_line(\"note.txt\") {2\nprint(\"line:\", line)\n}2 else {2\nprint(\"no file\")\n}2\nrest := \"a,b,c\"\nwhile comma := find(rest, \",\") {2\nrest = slice(rest, comma + 1, len(rest))\n}2\nprint(\"after the last comma:\", rest)\nif len(xs) > 5 and (index_of(xs, 1) orelse 0) > 0 {2\nprint(\"never\")\n}2\nprint(\"lookups:\", lookups)\n}1\n",
+      "gen_canon": "!void main() {1\nxs := [4, 8, 15]\nprint(describe(xs, 8))\nprint(describe(xs, 14))\nprint(describe(xs, 99))\nprint(index_of(xs, 4) orelse index_of(xs, 8) orelse -1, \"lookups so far:\", lookups)\nif n := to_int(\"42\") {2\nprint(\"a number:\", n + 1)\n}2\nif n := to_int(\"x42\") {2\nprint(\"never\", n)\n}2 else {2\nprint(\"x42 is not a number\")\n}2\nhero := Hero{ name: \"Ayla\" }\nprint(hero.name, \"pet:\", hero.pet_age orelse 0)\nowner := Hero{ name: \"Bren\", pet_age: 3 }\nif age := owner.pet_age {2\nprint(owner.name, \"has a pet aged\", age)\n}2\nwrite_file(\"note.txt\", \"first\\nsecond\\n\")\nif line := first_line(\"note.txt\") {2\nprint(\"line:\", line)\n}2\ndelete_file(\"note.txt\")\nif line := first_line(\"note.txt\") {2\nprint(\"line:\", line)\n}2 else {2\nprint(\"no file\")\n}2\nrest := \"a,b,c\"\nwhile comma := find(rest, \",\") {2\nrest = slice(rest, comma + 1, len(rest))\n}2\nprint(\"after the last comma:\", rest)\nif len(xs) > 5 and (index_of(xs, 1) orelse 0) > 0 {2\nprint(\"never\")\n}2\nprint(\"lookups:\", lookups)\n}1\n",
+      "gen_ctx": "d659c43a2e56f10a"
+    }
+  ]
+}

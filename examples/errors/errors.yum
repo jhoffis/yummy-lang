@@ -2,43 +2,58 @@
 // compile errors: strict types, unused values, logic and contradictions.
 // Nothing is sent to the AI: every one of these is found for free.
 
-~ style: 3D
+~ style 3D
 
 enum Light { red, yellow, green }
 
 struct Car {
-    speed: float
-    light: Light
+    float speed
+    Light light
 }
 
-fn describe(l: Light) -> str {
+str describe(Light l) {
     match l {                          // E023: `green` isn't handled
         red {
-            < "stop"
+            "stop";
         }
         yellow {
-            < "careful"
+            "careful";
         }
     }
 }
 
-fn faster(c: Car, amount: int) -> Car {
-    var out = c
-    out.speed += amount                // E014: int and float don't mix; use float(amount)
-    < out
+Car faster(Car c, int amount) {
+    out := c;
+    out.speed += amount;                // E014: int and float don't mix; use float(amount)
+    out;
 }
 
-fn main() {
-    | draw a 2D map                    // E018: contradicts `~ style: 3D`
-    car = Car{ speed: 1.0, colour: Light.red }   // E021: no field `colour`, and `light` is missing
-    var unused = 3                     // E027: a var that never changes
-    describe(car.light)                // E012: the returned str is ignored
-    car = faster(car, 2)               // E007: `car` can't be changed; it isn't a var
+u32 total(u8 small, u32 big) {
+    small + big;                        // E014: two specific integer types don't mix
+}
+
+scale(factor) {                        // E033: which type is `factor`? the calls disagree
+    print(factor);
+}
+
+main {
+    | draw a 2D map                    // E018: contradicts `~ style 3D`
+    car := Car{ speed: 1.0, colour: Light.red };   // E021: no field `colour`, and `light` is missing
+    limit :: 3;
+    limit = 4;                          // E024: `limit` is a constant
+    describe(car.light);                // E012: the returned str is ignored
+    speed = 2.0;                        // E010: unknown name; declare it with `speed := 2.0`
+    scale(2);
+    scale("double");
+    print(total(1, limit));
     if car.speed > 10.0 and car.speed < 5.0 {   // E019: can never be true
-        print("impossible")
+        print("impossible");
     }
-    for i in 0..3 {                    // E013: `i` is never used
-        print("again")
+    ?int found = null;
+    print(limit orelse 1);              // E038: `limit` isn't a ?T, so it can't be null
+    nothing := null;                    // E039: null of what? write `?int nothing = null`
+    print(found orelse 0, nothing);
+    for i in 0..3 {                    // E013: `i` is never used; write `for 3 {`
+        print("again");
     }
-    <
 }

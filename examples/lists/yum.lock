@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "source": "lists.yum",
+  "target": "zig",
+  "prelude_hash": "3779de35844522cd",
+  "fns": [
+    {
+      "name": "most_urgent",
+      "hash": "6ee9fa99a5f8150b",
+      "gen_hash": "f87eb4731a7af9f5",
+      "canon": "[str] most_urgent([Task] tasks, int count) {1\nleft := tasks\n[str] names = []\nwhile len(left) > 0 and len(names) < count {2\nbest := 0\nfor i in len(left) {3\nif left[i].priority > left[best].priority {4\nbest = i\n}4\n}3\nappend(names, left[best].name)\nremove(left, best)\n}2\nnames\n}1\n",
+      "gen_canon": "[str] most_urgent([Task] tasks, int count) {1\nleft := tasks\n[str] names = []\nwhile len(left) > 0 and len(names) < count {2\nbest := 0\nfor i in len(left) {3\nif left[i].priority > left[best].priority {4\nbest = i\n}4\n}3\nappend(names, left[best].name)\nremove(left, best)\n}2\nnames\n}1\n",
+      "gen_ctx": "a8380c5d717a2cab"
+    },
+    {
+      "name": "median",
+      "hash": "4e8c29eb653b53e4",
+      "gen_hash": "80b98a58dab248c1",
+      "canon": "int median([int] xs) {1\nif len(xs) == 0 {2\n0\n}2\nordered := xs\nsort(ordered)\nordered[len(ordered) / 2]\n}1\n",
+      "gen_canon": "int median([int] xs) {1\nif len(xs) == 0 {2\n0\n}2\nordered := xs\nsort(ordered)\nordered[len(ordered) / 2]\n}1\n",
+      "gen_ctx": "3fe613e0b5694955"
+    },
+    {
+      "name": "middle",
+      "hash": "fedca64150b93a1a",
+      "gen_hash": "5fe1549500fbcb80",
+      "canon": "int middle(int a, int b, int c) {1\nlaw middle(a, b, c) >= min(a, min(b, c))\nlaw middle(a, b, c) <= max(a, max(b, c))\nlaw middle(a, a, b) == a\nmedian([a, b, c])\n}1\n",
+      "gen_canon": "int middle(int a, int b, int c) {1\nlaw middle(a, b, c) >= min(a, min(b, c))\nlaw middle(a, b, c) <= max(a, max(b, c))\nlaw middle(a, a, b) == a\nmedian([a, b, c])\n}1\n",
+      "gen_ctx": "9153aba5c07b8f85"
+    },
+    {
+      "name": "show",
+      "hash": "75bb4b8845138f8d",
+      "gen_hash": "9247f63f6f87ade6",
+      "canon": "str show([int] xs) {1\n[str] parts = []\nfor x in xs {2\nappend(parts, str(x))\n}2\n\"[\" + join(parts, \" \") + \"]\"\n}1\n",
+      "gen_canon": "str show([int] xs) {1\n[str] parts = []\nfor x in xs {2\nappend(parts, str(x))\n}2\n\"[\" + join(parts, \" \") + \"]\"\n}1\n",
+      "gen_ctx": "3fe613e0b5694955"
+    },
+    {
+      "name": "main",
+      "hash": "484bbb3485fa7cf1",
+      "gen_hash": "d8bfd3c4bb0f919a",
+      "canon": "main() {1\nscores := [70, 12, 95, 40, 88]\nordered := scores\nsort(ordered)\nprint(show(scores), \"sorted:\", show(ordered), \"median:\", median(scores))\nprint(\"has 95:\", contains(scores, 95), \"where:\", find(scores, 95) orelse -1, \"has 1:\", contains(scores, 1))\nif at := find(scores, 40) {2\nprint(\"40 is item\", at)\n}2\nreverse(ordered)\nbest := pop(ordered)\ninsert(ordered, 0, 100)\nremove(ordered, 1)\nprint(show(ordered), \"popped:\", best, \"middle of 3, 9, 5:\", middle(3, 9, 5))\ntasks := [Task{ name: \"water plants\", priority: 2 }, Task{ name: \"fix the roof\", priority: 9 }, Task{ name: \"call mum\", priority: 5 }]\nprint(join(most_urgent(tasks, 2), \", \"), \"- tasks left:\", len(tasks))\nwords := split(\"pear apple fig banana\", \" \")\nsort(words)\nprint(join(words, \" \"), contains(words, \"fig\"))\nclear(words)\nprint(len(words))\n}1\n",
+      "gen_canon": "main() {1\nscores := [70, 12, 95, 40, 88]\nordered := scores\nsort(ordered)\nprint(show(scores), \"sorted:\", show(ordered), \"median:\", median(scores))\nprint(\"has 95:\", contains(scores, 95), \"where:\", find(scores, 95) orelse -1, \"has 1:\", contains(scores, 1))\nif at := find(scores, 40) {2\nprint(\"40 is item\", at)\n}2\nreverse(ordered)\nbest := pop(ordered)\ninsert(ordered, 0, 100)\nremove(ordered, 1)\nprint(show(ordered), \"popped:\", best, \"middle of 3, 9, 5:\", middle(3, 9, 5))\ntasks := [Task{ name: \"water plants\", priority: 2 }, Task{ name: \"fix the roof\", priority: 9 }, Task{ name: \"call mum\", priority: 5 }]\nprint(join(most_urgent(tasks, 2), \", \"), \"- tasks left:\", len(tasks))\nwords := split(\"pear apple fig banana\", \" \")\nsort(words)\nprint(join(words, \" \"), contains(words, \"fig\"))\nclear(words)\nprint(len(words))\n}1\n",
+      "gen_ctx": "63fae692fe79b1d5"
+    }
+  ]
+}

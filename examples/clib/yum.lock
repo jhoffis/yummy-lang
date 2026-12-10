@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "source": "rules.yum",
+  "target": "zig",
+  "prelude_hash": "3779de35844522cd",
+  "fns": [
+    {
+      "name": "move_cost",
+      "hash": "2f5075d63de47bca",
+      "gen_hash": "60f5e1479ba2f72d",
+      "canon": "int move_cost(Terrain t, i32 height) {1\nlaw move_cost(t, height) >= 1 given height >= 0 && height < 100\ntotal += 1\nbase := 1\nmatch t {2\nplain {3\nbase = 1\n}3\nforest {3\nbase = 2\n}3\nhill {3\nbase = 3\n}3\n}2\nbase + int(height)\n}1\n",
+      "gen_canon": "int move_cost(Terrain t, i32 height) {1\nlaw move_cost(t, height) >= 1 given height >= 0 && height < 100\ntotal += 1\nbase := 1\nmatch t {2\nplain {3\nbase = 1\n}3\nforest {3\nbase = 2\n}3\nhill {3\nbase = 3\n}3\n}2\nbase + int(height)\n}1\n",
+      "gen_ctx": "d3911e317424e8b2"
+    },
+    {
+      "name": "hex_distance",
+      "hash": "afbdc85a74f5dea3",
+      "gen_hash": "da206a23c5fc232b",
+      "canon": "int hex_distance(Hex a, Hex b) {1\ndq := a.q - b.q\ndr := a.r - b.r\n(abs(dq) + abs(dr) + abs(dq + dr)) / 2\n}1\n",
+      "gen_canon": "int hex_distance(Hex a, Hex b) {1\ndq := a.q - b.q\ndr := a.r - b.r\n(abs(dq) + abs(dr) + abs(dq + dr)) / 2\n}1\n",
+      "gen_ctx": "29828c95c14281fe"
+    },
+    {
+      "name": "raise",
+      "hash": "1a35e5f93cba7614",
+      "gen_hash": "b24027fd5c167ca4",
+      "canon": "Tile raise(Tile t, i32 by) {1\nTile{ at: t.at, terrain: t.terrain, height: t.height + by }\n}1\n",
+      "gen_canon": "Tile raise(Tile t, i32 by) {1\nTile{ at: t.at, terrain: t.terrain, height: t.height + by }\n}1\n",
+      "gen_ctx": "ae96c33fd5a373ad"
+    },
+    {
+      "name": "is_long",
+      "hash": "f00b56012710bc2d",
+      "gen_hash": "0cdc745a9b4637e0",
+      "canon": "bool is_long(str name) {1\nname.len > 5\n}1\n",
+      "gen_canon": "bool is_long(str name) {1\nname.len > 5\n}1\n",
+      "gen_ctx": "d8b661223e2f8188"
+    },
+    {
+      "name": "terrain_name",
+      "hash": "accb250293398ca9",
+      "gen_hash": "3fe45c6188055df8",
+      "canon": "str terrain_name(Terrain t) {1\nmatch t {2\nplain {3\n\"plain\"\n}3\nforest {3\n\"forest\"\n}3\nhill {3\n\"hill\"\n}3\n}2\n}1\n",
+      "gen_canon": "str terrain_name(Terrain t) {1\nmatch t {2\nplain {3\n\"plain\"\n}3\nforest {3\n\"forest\"\n}3\nhill {3\n\"hill\"\n}3\n}2\n}1\n",
+      "gen_ctx": "b6bc03b7bcb38ccb"
+    },
+    {
+      "name": "asked",
+      "hash": "5622db8334e79504",
+      "gen_hash": "ef265c0c68932692",
+      "canon": "int asked() {1\ntotal\n}1\n",
+      "gen_canon": "int asked() {1\ntotal\n}1\n",
+      "gen_ctx": "d8b661223e2f8188"
+    },
+    {
+      "name": "save_note",
+      "hash": "04bd22aa2ee57f6c",
+      "gen_hash": "a9a25e564f699be5",
+      "canon": "!void save_note(str path) {1\nwrite_file(path, \"saved by yum\\n\")\n}1\n",
+      "gen_canon": "!void save_note(str path) {1\nwrite_file(path, \"saved by yum\\n\")\n}1\n",
+      "gen_ctx": "d8b661223e2f8188"
+    },
+    {
+      "name": "costs",
+      "hash": "074bafb6cc7ed276",
+      "gen_hash": "5dead087c2ff55f4",
+      "canon": "[int] costs(int n) {1\n[int] out = []\nfor i in n {2\nappend(out, i)\n}2\nout\n}1\n",
+      "gen_canon": "[int] costs(int n) {1\n[int] out = []\nfor i in n {2\nappend(out, i)\n}2\nout\n}1\n",
+      "gen_ctx": "d8b661223e2f8188"
+    }
+  ]
+}

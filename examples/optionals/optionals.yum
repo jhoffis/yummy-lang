@@ -1,0 +1,89 @@
+// Values that may be missing: `?T`, `null`, `orelse`, `if name := maybe {` and
+// `while name := maybe {`.
+// No prose: yumc compiles all of it, and the AI is never called.
+
+struct Hero {
+    str name
+    ?int pet_age
+}
+
+int lookups = 0;
+
+?int index_of([int] xs, int want) {
+    lookups += 1;
+    for i in 0..len(xs) {
+        if xs[i] == want {
+            i;
+        }
+    }
+    null;
+}
+
+// A function can both fail and have nothing to give: `!?T`.
+!?str first_line(str path) {
+    if !file_exists(path) {
+        null;
+    }
+    lines := split(read_file(path), "\n");
+    lines[0];
+}
+
+str describe([int] xs, int want) {
+    if at := index_of(xs, want) {
+        "found at " + str(at);
+    } else if other := index_of(xs, want + 1) {
+        "the next one is at " + str(other);
+    } else {
+        "nothing";
+    }
+}
+
+!void main {
+    xs := [4, 8, 15];
+    print(describe(xs, 8));
+    print(describe(xs, 14));
+    print(describe(xs, 99));
+
+    // `orelse` gives a default, and only looks at its right side when it has to
+    print(index_of(xs, 4) orelse index_of(xs, 8) orelse -1, "lookups so far:", lookups);
+
+    if n := to_int("42") {
+        print("a number:", n + 1);
+    }
+    if n := to_int("x42") {
+        print("never", n);
+    } else {
+        print("x42 is not a number");
+    }
+
+    hero := Hero{ name: "Ayla" };
+    print(hero.name, "pet:", hero.pet_age orelse 0);
+    owner := Hero{ name: "Bren", pet_age: 3 };
+    if age := owner.pet_age {
+        print(owner.name, "has a pet aged", age);
+    }
+
+    write_file("note.txt", "first\nsecond\n");
+    if line := first_line("note.txt") {
+        print("line:", line);
+    }
+    delete_file("note.txt");
+    if line := first_line("note.txt") {
+        print("line:", line);
+    } else {
+        print("no file");
+    }
+
+    // `while name := maybe {` goes on for as long as there is a value
+    rest := "a,b,c";
+    while comma := find(rest, ",") {
+        rest = slice(rest, comma + 1, len(rest));
+    }
+    print("after the last comma:", rest);
+
+    // `and` and `or` stop early too
+    if len(xs) > 5 and (index_of(xs, 1) orelse 0) > 0 {
+        print("never");
+    }
+    print("lookups:", lookups);
+}

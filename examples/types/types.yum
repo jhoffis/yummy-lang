@@ -1,79 +1,75 @@
 // Globals, constants, structs, enums, unions and match, with strict typing.
 // Everything is compiled by yumc; only the one `|` line goes to Claude.
 
-const MAX_HP: int = 100
+MAX_HP :: 100;
 
 enum Class { warrior, mage, rogue }
 
 struct Hero {
-    name: str
-    class: Class
-    hp: int = MAX_HP       | 0 means knocked out
-    gold: int = 0
-    bag: [str]             | names of the items carried
+    str name
+    Class class
+    int hp = MAX_HP        | 0 means knocked out
+    int gold = 0
+    [str] bag              | names of the items carried
 }
 
 union Loot {
-    coins: int
-    potion: int            | heals this much
-    item: str
+    int coins
+    int potion             | heals this much
+    str item
     nothing
 }
 
-let turns: int = 0         | how many chests have been opened
+int turns = 0              | how many chests have been opened
 
-fn heal(h: Hero, amount: int) -> Hero {
-    law heal(Hero{ name: "a", class: Class.mage, hp: 10 }, amount).hp <= MAX_HP given amount >= 0
-    var out = h
-    out.hp += amount
-    if out.hp > MAX_HP {
-        out.hp = MAX_HP
-    }
-    < out
+Hero heal(Hero h, int amount) {
+    law heal(Hero{ name: "a", class: Class.mage, hp: 10 }, amount).hp <= MAX_HP given amount >= 0;
+    out := h;
+    out.hp = min(out.hp + amount, MAX_HP);
+    out;
 }
 
-fn open_chest(h: Hero, loot: Loot) -> Hero {
-    var out = h
+Hero open_chest(Hero h, Loot loot) {
+    out := h;
     match loot {
         coins(n) {
-            out.gold += n
+            out.gold += n;
         }
         potion(amount) {
-            out = heal(out, amount)
+            out = heal(out, amount);
         }
         item(name) {
-            append(out.bag, name)
+            append(out.bag, name);
         }
         nothing {
-            print("The chest is empty.")
+            print("The chest is empty.");
         }
     }
-    turns += 1
-    < out
+    turns++;
+    out;
 }
 
-fn title(c: Class) -> str {
+str title(Class c) {
     match c {
         warrior {
-            < "the Brave"
+            "the Brave";
         }
         mage {
-            < "the Wise"
+            "the Wise";
         }
         rogue {
-            < "the Quick"
+            "the Quick";
         }
     }
 }
 
-fn main() {
-    ~ tone: dramatic fantasy narrator
-    var hero = Hero{ name: "Ayla", class: Class.rogue, hp: 40 }
-    chests: [Loot] = [Loot.coins(25), Loot.potion(80), Loot.item("rope"), Loot.nothing, Loot.item("lantern")]
+main {
+    ~ tone dramatic fantasy narrator
+    hero := Hero{ name: "Ayla", class: Class.rogue, hp: 40 };
+    [Loot] chests = [Loot.coins(25), Loot.potion(80), Loot.item("rope"), Loot.nothing, Loot.item("lantern")];
     for loot in chests {
-        hero = open_chest(hero, loot)
+        hero = open_chest(hero, loot);
     }
-    print(hero.name, title(hero.class), "hp:", hero.hp, "gold:", hero.gold, "items:", len(hero.bag), "chests:", turns)
-    | announce the hero's haul in one sentence, naming the items in `hero`'s bag
-    <
+    print(hero.name, title(hero.class), "hp:", hero.hp, "gold:", hero.gold, "items:", len(hero.bag), "chests:", turns);
+    | announce the hero's haul in one sentence, naming the items in hero's bag
 }

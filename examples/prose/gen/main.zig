@@ -17,50 +17,64 @@ pub var days: i64 = 0;
 
 // yum:begin fn grow
 // yum:compiled
-// yum:L8
-pub fn grow(plants: i64, weeks: i64) i64 {
+// yum:L16
+pub fn grow(plants: i64, weeks: i64) u32 {
     var count: i64 = plants;
-    {
-        const yum_end10: i64 = weeks;
-        var yum_i10: i64 = 0;
-        while (yum_i10 < yum_end10) : (yum_i10 += 1) {
-            count += 1;
-            days += 7;
+    const inc: i64 = 1;
+    { // L19
+        const yum_end19: i64 = weeks;
+        var yum_i19: i64 = 0;
+        while (yum_i19 < yum_end19) : (yum_i19 += 1) {
+            count += inc; // L20
+            days += 7; // L21
         }
     }
-    return count;
+    return @as(u32, @intCast(count)); // L23
 }
 // yum:end fn grow
 
 // yum:begin fn main
 // yum:compiled
-// yum:L17
+// yum:helpers
+extern "c" fn time(t: ?*i64) i64;
+// yum:end helpers
+// yum:L26
 pub fn main() void {
-    const n: i64 = grow(2, 3);
-    std.debug.print("{s} {d} {s} {d}\n", .{ "plants:", n, "days:", days });
-    // yum:hole L23 draw a small ascii-art flower for each of the `n` plants, side by side
-    const count: usize = if (n > 0) @intCast(n) else 0;
-    const rows = [_][]const u8{ " (@) ", " \\|/ ", "  |  ", "~~~~~" };
+    var n: u32 = grow(2, 3);
+    _ = &n;
+    std.debug.print("{s} {d} {s} {d}\n", .{ "plants:", n, "days:", days }); // L28
+    // yum:hole L35 draw a small ascii-art flower for each of the n plants, side by side
+    const rows = [_][]const u8{ " (@) ", " \\|/ ", "  |  " };
     for (rows) |row| {
-        var i: usize = 0;
-        while (i < count) : (i += 1) {
+        var i: u32 = 0;
+        while (i < n) : (i += 1) {
             std.debug.print("{s}", .{row});
         }
         std.debug.print("\n", .{});
     }
     // yum:end hole
-    // yum:hole L24 wish the gardener a good day
+    // yum:hole L36 wish the gardener a good day
     std.debug.print("Have a lovely day in the garden, friend!\n", .{});
     // yum:end hole
-    if (
-        // yum:hole L28 if: `days` is more than two weeks
-        days > 14
+    // § the poem below goes in a text box, so no longer than 40 characters per line
+    // yum:hole L44 then write a two-line poem about the garden that mentions how many days it has been growing
+    std.debug.print("{d} days of sun and gentle rain,\n", .{days});
+    std.debug.print("the garden hums its green refrain.\n", .{});
+    // yum:end hole
+    if (!( // L50
+        // yum:hole L50 if: today is saturday
+        @mod(@divFloor(time(null), 86400) + 4, 7) == 6
         // yum:end hole
-    ) {
-        std.debug.print("{s}\n", .{ "Time to harvest." });
-    } else {
-        std.debug.print("{s}\n", .{ "Keep watering." });
+    )) {
+        if (
+            // yum:hole L50 if: days is more than two weeks
+            days > 14
+            // yum:end hole
+        ) {
+            std.debug.print("{s}\n", .{ "Time to harvest." }); // L51
+        } else {
+            std.debug.print("{s}\n", .{ "Keep watering." }); // L53
+        }
     }
-    return;
 }
 // yum:end fn main

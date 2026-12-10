@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "source": "text.yum",
+  "target": "zig",
+  "prelude_hash": "3779de35844522cd",
+  "fns": [
+    {
+      "name": "parse",
+      "hash": "ec2f4c14b46988af",
+      "gen_hash": "266ea5617d76bad2",
+      "canon": "Entry parse(str line) {1\nlevel := Level.info\nrest := trim(line)\nif starts_with(lower(rest), \"warning:\") {2\nlevel = Level.warning\nrest = trim(slice(rest, 8, len(rest)))\n}2 else if starts_with(lower(rest), \"error:\") {2\nlevel = Level.error\nrest = trim(slice(rest, 6, len(rest)))\n}2\n?int code = null\nat := find(rest, \"#\")\nif at != null {2\nhash := at orelse 0\ncode = to_int(slice(rest, hash + 1, len(rest)))\nrest = trim(slice(rest, 0, hash))\n}2\nEntry{ level: level, text: rest, code: code }\n}1\n",
+      "gen_canon": "Entry parse(str line) {1\nlevel := Level.info\nrest := trim(line)\nif starts_with(lower(rest), \"warning:\") {2\nlevel = Level.warning\nrest = trim(slice(rest, 8, len(rest)))\n}2 else if starts_with(lower(rest), \"error:\") {2\nlevel = Level.error\nrest = trim(slice(rest, 6, len(rest)))\n}2\n?int code = null\nat := find(rest, \"#\")\nif at != null {2\nhash := at orelse 0\ncode = to_int(slice(rest, hash + 1, len(rest)))\nrest = trim(slice(rest, 0, hash))\n}2\nEntry{ level: level, text: rest, code: code }\n}1\n",
+      "gen_ctx": "b3c6af8fa0e53c09"
+    },
+    {
+      "name": "initials",
+      "hash": "c49908c8bffbd3c0",
+      "gen_hash": "bf7993598d7b7a96",
+      "canon": "str initials(str name) {1\nlaw len(initials(name)) <= len(name)\nout := \"\"\nfor word in split(name, \" \") {2\nif len(word) > 0 {3\nout = out + upper(slice(word, 0, 1))\n}3\n}2\nout\n}1\n",
+      "gen_canon": "str initials(str name) {1\nlaw len(initials(name)) <= len(name)\nout := \"\"\nfor word in split(name, \" \") {2\nif len(word) > 0 {3\nout = out + upper(slice(word, 0, 1))\n}3\n}2\nout\n}1\n",
+      "gen_ctx": "0d90d04e2389ab56"
+    },
+    {
+      "name": "shout",
+      "hash": "6c1e874f13708dad",
+      "gen_hash": "76f1853f9829bf99",
+      "canon": "str shout(str s) {1\nlaw len(shout(s)) == len(s) + 1\nlaw starts_with(shout(s), upper(s))\nupper(s) + \"!\"\n}1\n",
+      "gen_canon": "str shout(str s) {1\nlaw len(shout(s)) == len(s) + 1\nlaw starts_with(shout(s), upper(s))\nupper(s) + \"!\"\n}1\n",
+      "gen_ctx": "a4b7702c58a6f6d9"
+    },
+    {
+      "name": "sum_csv",
+      "hash": "ec8c1dfb466f758f",
+      "gen_hash": "6b52c3c6053fabf4",
+      "canon": "int sum_csv(str line) {1\nlaw sum_csv(upper(line)) == sum_csv(line)\ntotal := 0\nfor part in split(line, \",\") {2\ntotal += to_int(trim(part)) orelse 0\n}2\ntotal\n}1\n",
+      "gen_canon": "int sum_csv(str line) {1\nlaw sum_csv(upper(line)) == sum_csv(line)\ntotal := 0\nfor part in split(line, \",\") {2\ntotal += to_int(trim(part)) orelse 0\n}2\ntotal\n}1\n",
+      "gen_ctx": "a0b63b6748a9f904"
+    },
+    {
+      "name": "main",
+      "hash": "b799eac6a59545fe",
+      "gen_hash": "10c1bb9b8e94cb25",
+      "canon": "main() {1\nlog := \"started\\nWarning: disk almost full #507\\nerror: no route to host #113\\n  all done  \"\nerrors := 0\nfor line in split(log, \"\\n\") {2\ne := parse(line)\nif e.level == Level.error {3\nerrors += 1\n}3\nprint(\"[\" + upper(str(e.level)) + \"]\", e.text, \"code:\", e.code orelse 0)\n}2\nprint(str(errors) + \" error(s)\")\nprint(initials(\"ada king lovelace\"), shout(\"hello\"), sum_csv(\"1, 2, 3, x, 10\"))\nprint(join(split(\"the quick brown fox\", \" \"), \"_\"), replace(\"a-b-c\", \"-\", \" + \"), repeat(\"=\", 12))\n}1\n",
+      "gen_canon": "main() {1\nlog := \"started\\nWarning: disk almost full #507\\nerror: no route to host #113\\n  all done  \"\nerrors := 0\nfor line in split(log, \"\\n\") {2\ne := parse(line)\nif e.level == Level.error {3\nerrors += 1\n}3\nprint(\"[\" + upper(str(e.level)) + \"]\", e.text, \"code:\", e.code orelse 0)\n}2\nprint(str(errors) + \" error(s)\")\nprint(initials(\"ada king lovelace\"), shout(\"hello\"), sum_csv(\"1, 2, 3, x, 10\"))\nprint(join(split(\"the quick brown fox\", \" \"), \"_\"), replace(\"a-b-c\", \"-\", \" + \"), repeat(\"=\", 12))\n}1\n",
+      "gen_ctx": "f9ea3bb2a65c820c"
+    }
+  ]
+}

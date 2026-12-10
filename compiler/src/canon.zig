@@ -89,47 +89,69 @@ pub fn stripFiller(text: []const u8, filler: []const []const u8) []const u8 {
 
 pub fn signature(f: ast.Fn) []const u8 {
     var s: u.Str = .empty;
-    u.putf(&s, "fn {s}(", .{f.name});
+    if (f.ret_type) |t| u.putf(&s, "{s} ", .{t});
+    u.putf(&s, "{s}(", .{f.name});
     for (f.params, 0..) |prm, i| {
         if (i > 0) u.put(&s, ", ");
-        u.putf(&s, "{s}: {s}", .{ prm.name, prm.ty });
+        u.putf(&s, "{s} {s}", .{ prm.ty, prm.name });
     }
     u.put(&s, ")");
-    if (f.ret_type) |t| u.putf(&s, " -> {s}", .{t});
     return s.items;
 }
 
+fn condText(c: ast.Cond, filler: []const []const u8) []const u8 {
+    return switch (c) {
+        .expr => |e| e.text,
+        .prose => |t| u.fmt("| {s}", .{stripFiller(t, filler)}),
+    };
+}
+
+/// The canonical text of a program: what yumc hashes, compares and shows the
+/// AI. It is the source made compact, because the AI doesn't need what only
+/// helps a person: comments and filler words are gone, every statement is on
+/// one line however many lines it took to write, there are no `;` and no
+/// indentation. Blocks keep their braces, each numbered with its depth by
+/// yumc (`{2` ... `}2`), so the AI never has to count braces.
 pub const Printer = struct {
     out: u.Str = .empty,
     filler: []const []const u8,
-    /// Prefix each line with its source line number (`L12`), for the AI prompt.
+    /// Mark each prose line with its source line number (`L12`), for the AI
+    /// prompt. Code lines get no number: nothing refers to them.
     numbered: bool,
 
-    fn lineStart(pr: *Printer, line: u32, depth: usize) void {
-        if (pr.numbered) {
-            if (line > 0) u.putf(&pr.out, "L{d: <4}", .{line}) else u.put(&pr.out, "     ");
-        }
-        for (0..depth) |_| u.put(&pr.out, "    ");
+    /// The line number when `prose_line` is one (0 = a code line).
+    fn lineStart(pr: *Printer, prose_line: u32) void {
+        if (pr.numbered and prose_line > 0) u.putf(&pr.out, "L{d} ", .{prose_line});
+    }
+
+    /// `{N` that opens a block whose statements are at depth `n`.
+    fn open(pr: *Printer, n: usize) void {
+        u.putf(&pr.out, " {{{d}\n", .{n});
+    }
+
+    /// `}N` on a line of its own.
+    fn close(pr: *Printer, n: usize) void {
+        pr.lineStart(0);
+        u.putf(&pr.out, "}}{d}\n", .{n});
     }
 
     pub fn fnDecl(pr: *Printer, f: ast.Fn) void {
-        pr.lineStart(f.line, 0);
-        u.putf(&pr.out, "{s} {{\n", .{signature(f)});
+        u.put(&pr.out, signature(f));
+        pr.open(1);
         pr.block(f.body, 1);
-        pr.lineStart(0, 0);
-        u.put(&pr.out, "}\n");
+        pr.close(1);
     }
 
     pub fn let(pr: *Printer, l: ast.Let) void {
-        pr.lineStart(l.line, 0);
-        u.putf(&pr.out, "let {s}: {s}", .{ l.name, l.ty });
+        pr.lineStart(if (l.desc != null) l.line else 0);
+        u.putf(&pr.out, "{s} {s}", .{ l.ty, l.name });
         if (l.value) |v| u.putf(&pr.out, " = {s}", .{v.text});
         if (l.desc) |d| u.putf(&pr.out, " | {s}", .{stripFiller(d, pr.filler)});
         u.put(&pr.out, "\n");
     }
 
-    pub fn attr(pr: *Printer, a: ast.Attr, depth: usize) void {
-        pr.lineStart(a.line, depth);
+    pub fn attr(pr: *Printer, a: ast.Attr) void {
+        pr.lineStart(a.line);
         u.putf(&pr.out, "~ {s}: {s}\n", .{ a.key, a.value });
     }
 
@@ -137,52 +159,59 @@ pub const Printer = struct {
         for (stmts) |s| pr.stmt(s, depth);
     }
 
-    fn ifStmt(pr: *Printer, f: ast.If, depth: usize, start_line: bool) void {
-        if (start_line) pr.lineStart(f.line, depth);
-        switch (f.cond) {
-            .expr => |e| u.putf(&pr.out, "if {s} {{\n", .{e.text}),
-            .prose => |t| u.putf(&pr.out, "if | {s} {{\n", .{stripFiller(t, pr.filler)}),
-        }
-        pr.block(f.then, depth + 1);
+    /// `if` at nesting depth `depth`; its blocks hold statements at `depth + 1`.
+    /// `unless` belongs to the first `if` of a chain and ends the last block.
+    fn ifStmt(pr: *Printer, f: ast.If, depth: usize, start_line: bool, unless: ?ast.Cond) void {
+        const n = depth + 1;
+        if (start_line) pr.lineStart(if (f.cond == .prose) f.line else 0);
+        if (f.bind) |name| u.putf(&pr.out, "if {s} := {s}", .{ name, condText(f.cond, pr.filler) }) else u.putf(&pr.out, "if {s}", .{condText(f.cond, pr.filler)});
+        pr.open(n);
+        pr.block(f.then, n);
         if (f.else_body) |eb| {
             if (eb.len == 1 and eb[0] == .@"if" and eb[0].@"if".chained) {
-                pr.lineStart(eb[0].@"if".line, depth);
-                u.put(&pr.out, "} else ");
-                pr.ifStmt(eb[0].@"if", depth, false);
+                pr.lineStart(if (eb[0].@"if".cond == .prose) eb[0].@"if".line else 0);
+                u.putf(&pr.out, "}}{d} else ", .{n});
+                pr.ifStmt(eb[0].@"if", depth, false, unless);
                 return;
             }
-            pr.lineStart(0, depth);
-            u.put(&pr.out, "} else {\n");
-            pr.block(eb, depth + 1);
+            pr.lineStart(0);
+            u.putf(&pr.out, "}}{d} else", .{n});
+            pr.open(n);
+            pr.block(eb, n);
         }
-        pr.lineStart(0, depth);
-        u.put(&pr.out, "}\n");
+        if (unless) |un| {
+            pr.lineStart(if (un == .prose) f.line else 0);
+            u.putf(&pr.out, "}}{d} unless {s}\n", .{ n, condText(un, pr.filler) });
+        } else pr.close(n);
     }
 
     fn stmt(pr: *Printer, s: ast.Stmt, depth: usize) void {
         switch (s) {
             .intent => |it| {
-                pr.lineStart(it.line, depth);
+                pr.lineStart(it.line);
                 u.putf(&pr.out, "| {s}", .{stripFiller(it.text, pr.filler)});
                 if (it.has_block) {
-                    u.put(&pr.out, " {\n");
+                    pr.open(depth + 1);
                     pr.block(it.children, depth + 1);
-                    pr.lineStart(0, depth);
-                    u.put(&pr.out, "}");
-                }
-                u.put(&pr.out, "\n");
+                    pr.close(depth + 1);
+                } else u.put(&pr.out, "\n");
+            },
+            .hint => |h| {
+                pr.lineStart(0);
+                u.putf(&pr.out, "§ {s}\n", .{stripFiller(h.text, pr.filler)});
             },
             .explicit => |e| {
-                pr.lineStart(e.line, depth);
+                // raw code keeps its own braces, unnumbered: it is not Yum
+                pr.lineStart(0);
                 if (e.lang) |l| u.putf(&pr.out, "explicit {s} {{", .{l}) else u.put(&pr.out, "explicit {");
                 u.putf(&pr.out, "{s}}}\n", .{e.raw});
             },
             .ret => |r| {
-                pr.lineStart(r.line, depth);
-                if (r.value) |v| u.putf(&pr.out, "< {s}\n", .{v.text}) else u.put(&pr.out, "<\n");
+                pr.lineStart(0);
+                if (r.value) |v| u.putf(&pr.out, "{s}\n", .{v.text}) else u.put(&pr.out, "return\n");
             },
             .call => |c| {
-                pr.lineStart(c.line, depth);
+                pr.lineStart(0);
                 u.put(&pr.out, c.name);
                 u.put(&pr.out, "(");
                 for (c.args, 0..) |a, i| {
@@ -191,58 +220,60 @@ pub const Printer = struct {
                 }
                 u.put(&pr.out, ")\n");
             },
-            .attr => |a| pr.attr(a, depth),
+            .attr => |a| pr.attr(a),
             .law => |l| {
-                pr.lineStart(l.line, depth);
+                pr.lineStart(if (l.expr == null) l.line else 0);
                 u.putf(&pr.out, "law {s}\n", .{l.text});
             },
-            .@"if" => |f| pr.ifStmt(f, depth, true),
+            .@"if" => |f| pr.ifStmt(f, depth, true, f.unless),
             .bind => |b| {
-                pr.lineStart(b.line, depth);
-                if (b.mutable) u.put(&pr.out, "var ");
-                if (b.ty) |t| u.putf(&pr.out, "{s}: {s} = {s}\n", .{ b.name, t, b.value.text }) else u.putf(&pr.out, "{s} = {s}\n", .{ b.name, b.value.text });
+                pr.lineStart(0);
+                if (b.ty) |t| u.putf(&pr.out, "{s} ", .{t});
+                const op = if (b.is_const) "::" else if (b.ty != null or b.isDiscard()) "=" else ":=";
+                u.putf(&pr.out, "{s} {s} {s}\n", .{ b.name, op, b.value.text });
             },
             .@"while" => |w| {
-                pr.lineStart(w.line, depth);
-                switch (w.cond) {
-                    .expr => |e| u.putf(&pr.out, "while {s} {{\n", .{e.text}),
-                    .prose => |t| u.putf(&pr.out, "while | {s} {{\n", .{stripFiller(t, pr.filler)}),
-                }
+                pr.lineStart(if (w.cond == .prose) w.line else 0);
+                if (w.bind) |name| u.putf(&pr.out, "while {s} := {s}", .{ name, condText(w.cond, pr.filler) }) else u.putf(&pr.out, "while {s}", .{condText(w.cond, pr.filler)});
+                pr.open(depth + 1);
                 pr.block(w.body, depth + 1);
-                pr.lineStart(0, depth);
-                u.put(&pr.out, "}\n");
+                pr.close(depth + 1);
             },
             .@"for" => |f| {
-                pr.lineStart(f.line, depth);
-                if (f.range_end) |e| u.putf(&pr.out, "for {s} in {s}..{s} {{\n", .{ f.name, f.iter.text, e.text }) else u.putf(&pr.out, "for {s} in {s} {{\n", .{ f.name, f.iter.text });
+                pr.lineStart(0);
+                if (f.range_end) |e| {
+                    if (u.eql(f.name, "_") and u.eql(f.iter.text, "0")) {
+                        u.putf(&pr.out, "for {s}", .{e.text});
+                    } else u.putf(&pr.out, "for {s} in {s}..{s}", .{ f.name, f.iter.text, e.text });
+                } else u.putf(&pr.out, "for {s} in {s}", .{ f.name, f.iter.text });
+                pr.open(depth + 1);
                 pr.block(f.body, depth + 1);
-                pr.lineStart(0, depth);
-                u.put(&pr.out, "}\n");
+                pr.close(depth + 1);
             },
-            .@"break" => |j| {
-                pr.lineStart(j.line, depth);
+            .@"break" => {
+                pr.lineStart(0);
                 u.put(&pr.out, "break\n");
             },
-            .@"continue" => |j| {
-                pr.lineStart(j.line, depth);
+            .@"continue" => {
+                pr.lineStart(0);
                 u.put(&pr.out, "continue\n");
             },
             .assign => |a| {
-                pr.lineStart(a.line, depth);
+                pr.lineStart(0);
                 u.putf(&pr.out, "{s} {s} {s}\n", .{ a.target.text, a.op, a.value.text });
             },
             .match => |m| {
-                pr.lineStart(m.line, depth);
-                u.putf(&pr.out, "match {s} {{\n", .{m.value.text});
+                pr.lineStart(0);
+                u.putf(&pr.out, "match {s}", .{m.value.text});
+                pr.open(depth + 1);
                 for (m.cases) |cs| {
-                    pr.lineStart(cs.line, depth + 1);
-                    if (cs.bind) |b| u.putf(&pr.out, "{s}({s}) {{\n", .{ cs.name, b }) else u.putf(&pr.out, "{s} {{\n", .{cs.name});
+                    pr.lineStart(0);
+                    if (cs.bind) |b| u.putf(&pr.out, "{s}({s})", .{ cs.name, b }) else u.put(&pr.out, cs.name);
+                    pr.open(depth + 2);
                     pr.block(cs.body, depth + 2);
-                    pr.lineStart(0, depth + 1);
-                    u.put(&pr.out, "}\n");
+                    pr.close(depth + 2);
                 }
-                pr.lineStart(0, depth);
-                u.put(&pr.out, "}\n");
+                pr.close(depth + 1);
             },
         }
     }
@@ -250,20 +281,20 @@ pub const Printer = struct {
 
 pub fn typeText(t: ast.TypeDecl) []const u8 {
     var s: u.Str = .empty;
-    u.putf(&s, "{s} {s} {{\n", .{ @tagName(t.kind), t.name });
+    u.putf(&s, "{s} {s} {{1\n", .{ @tagName(t.kind), t.name });
     for (t.fields) |f| {
-        u.putf(&s, "    {s}", .{f.name});
-        if (f.ty) |ty| u.putf(&s, ": {s}", .{ty});
+        if (f.ty) |ty| u.putf(&s, "{s} ", .{ty});
+        u.put(&s, f.name);
         if (f.default) |d| u.putf(&s, " = {s}", .{d.text});
         if (f.desc) |d| u.putf(&s, " | {s}", .{d});
         u.put(&s, "\n");
     }
-    u.put(&s, "}\n");
+    u.put(&s, "}1\n");
     return s.items;
 }
 
 pub fn constText(k: ast.Const) []const u8 {
-    return u.fmt("const {s}: {s} = {s}\n", .{ k.name, k.ty, k.value.text });
+    return u.fmt("{s} {s} :: {s}\n", .{ k.ty, k.name, k.value.text });
 }
 
 pub fn fnText(f: ast.Fn, filler: []const []const u8, numbered: bool) []const u8 {
@@ -275,15 +306,9 @@ pub fn fnText(f: ast.Fn, filler: []const []const u8, numbered: bool) []const u8 
 /// The whole program in canonical form (lets, file attributes, functions).
 pub fn fileText(file: ast.File, filler: []const []const u8, numbered: bool) []const u8 {
     var pr: Printer = .{ .filler = filler, .numbered = numbered };
-    for (file.attrs) |a| pr.attr(a, 0);
-    for (file.consts) |k| {
-        pr.lineStart(k.line, 0);
-        u.put(&pr.out, constText(k));
-    }
-    for (file.types) |t| {
-        pr.lineStart(t.line, 0);
-        u.put(&pr.out, typeText(t));
-    }
+    for (file.attrs) |a| pr.attr(a);
+    for (file.consts) |k| u.put(&pr.out, constText(k));
+    for (file.types) |t| u.put(&pr.out, typeText(t));
     for (file.lets) |l| pr.let(l);
     if (file.attrs.len + file.lets.len + file.types.len + file.consts.len > 0) u.put(&pr.out, "\n");
     for (file.fns, 0..) |f, i| {
@@ -322,6 +347,7 @@ pub fn collectCallees(stmts: []const ast.Stmt, out: *std.ArrayList([]const u8)) 
             if (f.cond == .expr) collectExpr(f.cond.expr, out);
             collectCallees(f.then, out);
             if (f.else_body) |eb| collectCallees(eb, out);
+            if (f.unless) |un| if (un == .expr) collectExpr(un.expr, out);
         },
         else => {},
     };
@@ -385,6 +411,59 @@ test "filler stripping" {
     const f = [_][]const u8{ "kind of", "just", "really" };
     try std.testing.expectEqualStrings("make a big enemy", stripFiller("just make a really kind of big enemy", &f));
     try std.testing.expectEqualStrings("adjust `just` it", stripFiller("adjust `just` it", &f));
+}
+
+test "numbered blocks" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    u.gpa = arena.allocator();
+    const parser = @import("parser.zig");
+    const src =
+        \\main {
+        \\    // gone
+        \\    n := 3;
+        \\    print(
+        \\        n
+        \\    );
+        \\    for i in 0..n {
+        \\        if i > 1 {
+        \\            print(i);
+        \\        } else if | it is late {
+        \\            break;
+        \\        } else {
+        \\            continue;
+        \\        } unless | it is night
+        \\    }
+        \\    | loop for ever {
+        \\        § be gentle
+        \\        n++;
+        \\    }
+        \\}
+    ;
+    var d: ast.Diags = .{};
+    const file = parser.parse("t.yum", src, &d);
+    try std.testing.expectEqual(@as(usize, 0), d.list.items.len);
+    const want =
+        \\main() {1
+        \\n := 3
+        \\print(n)
+        \\for i in 0..n {2
+        \\if i > 1 {3
+        \\print(i)
+        \\}3 else if | it is late {3
+        \\break
+        \\}3 else {3
+        \\continue
+        \\}3 unless | it is night
+        \\}2
+        \\| loop for ever {2
+        \\§ be gentle
+        \\n += 1
+        \\}2
+        \\}1
+        \\
+    ;
+    try std.testing.expectEqualStrings(want, fnText(file.fns[0], &.{}, false));
 }
 
 pub fn mentionsWord(text: []const u8, word: []const u8) bool {

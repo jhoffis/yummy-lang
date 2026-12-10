@@ -1,11 +1,19 @@
 The Yum language:
 
 A new idea about how to program, augmenting AIs.
-We have certain keywords like fn, (), :, ;, | (means natural language), < (means return)., explicit { (means to inject actual code into it, like how asm{ is in C and Delphi today).
-The idea is to keep both the freedom of prompting and as well as the ability to keep a mental model of the software in your head.
-This is because regular prompting firstly disappear after you prompt but also because it doesn't explicitly directly affect the code the
+The syntax is C-like and cheap in tokens: `Type name(...) { }` functions, `;` ends a code
+statement (so it can run over many lines), `{ }` blocks, `|` means natural language (a "hole"
+the AI fills), `§` is a hint to the AI at that spot (a "by the way", not a step), `~` sets a
+mood, and `explicit { }` injects real target code (like `asm {` in C and Delphi).
+A value alone on a line returns it.
+The idea is to keep both the freedom of prompting and the ability to keep a mental model of the software in your head.
+This is because regular prompting firstly disappears after you prompt but also because it doesn't explicitly directly affect the code the
 prompt points to over time.
-We should also take full inspiration from Bend's proofs and laws to prove that the code works as it should consistently. 
-And we should also read the filler word or noise in each file to reduce it for the ai when the ai prompts based on the language.
-We have a compiler that checks if all is syntax proper and that it makes sense and for filler words.
+We should also take full inspiration from Bend's proofs and laws to prove that the code works as it should consistently.
+And we read the filler words and noise in each file to reduce it for the AI when it prompts.
+The precompiler turns what you write (braces, semicolons, comments, statements over many lines) into the
+compact form the AI reads (one line per statement, braces numbered with their depth: `{2` ... `}2`), so you get comfort and the AI gets the cheapest text.
+We have a compiler that checks that the syntax is proper, that it makes sense, and for filler words.
 We should also utilize something like git blame or git diff to see which actual part of the code has been changed.
+
+See [SPEC.md](SPEC.md) for the language and [examples](examples/README.md) for small programs.

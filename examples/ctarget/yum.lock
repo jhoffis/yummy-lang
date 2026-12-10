@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "source": "everything.yum",
+  "target": "c",
+  "prelude_hash": "e8ffce87433c9fe9",
+  "fns": [
+    {
+      "name": "index_of",
+      "hash": "0cae67c5d3751907",
+      "gen_hash": "b0e6b55452f3eca8",
+      "canon": "?int index_of([int] xs, int want) {1\nfor i in len(xs) {2\nif xs[i] == want {3\ni\n}3\n}2\nnull\n}1\n",
+      "gen_canon": "?int index_of([int] xs, int want) {1\nfor i in len(xs) {2\nif xs[i] == want {3\ni\n}3\n}2\nnull\n}1\n",
+      "gen_ctx": "1e92c62e88ababd6"
+    },
+    {
+      "name": "clamp",
+      "hash": "a87bb600df97393d",
+      "gen_hash": "1fd041d374cec161",
+      "canon": "int clamp(int v, int lo, int hi) {1\nlaw clamp(v, lo, hi) >= lo given lo <= hi\nlaw clamp(v, lo, hi) <= hi given lo <= hi\nmin(max(v, lo), hi)\n}1\n",
+      "gen_canon": "int clamp(int v, int lo, int hi) {1\nlaw clamp(v, lo, hi) >= lo given lo <= hi\nlaw clamp(v, lo, hi) <= hi given lo <= hi\nmin(max(v, lo), hi)\n}1\n",
+      "gen_ctx": "bb726a9df5b12164"
+    },
+    {
+      "name": "small",
+      "hash": "c74a78c3d01d3e71",
+      "gen_hash": "0bacc7ebbaaa2ef7",
+      "canon": "u8 small(u8 a, u8 b) {1\nlaw small(a, b) >= a given b < 10 and a < 200\na + b\n}1\n",
+      "gen_canon": "u8 small(u8 a, u8 b) {1\nlaw small(a, b) >= a given b < 10 and a < 200\na + b\n}1\n",
+      "gen_ctx": "6a4f46c08702082f"
+    },
+    {
+      "name": "is_long",
+      "hash": "f4014418081d77a0",
+      "gen_hash": "6475b855e2346f91",
+      "canon": "bool is_long(str s) {1\nlaw is_long(s) == (len(s) > 5)\nlen(s) > 5\n}1\n",
+      "gen_canon": "bool is_long(str s) {1\nlaw is_long(s) == (len(s) > 5)\nlen(s) > 5\n}1\n",
+      "gen_ctx": "b0aa37953db4df55"
+    },
+    {
+      "name": "title",
+      "hash": "74c3e24b12c47945",
+      "gen_hash": "9a9a1d3d0b645758",
+      "canon": "str title(Class c) {1\nlaw len(title(c)) > 0\nmatch c {2\nwarrior {3\n\"the Brave\"\n}3\nmage {3\n\"the Wise\"\n}3\nrogue {3\n\"the Quick\"\n}3\n}2\n}1\n",
+      "gen_canon": "str title(Class c) {1\nlaw len(title(c)) > 0\nmatch c {2\nwarrior {3\n\"the Brave\"\n}3\nmage {3\n\"the Wise\"\n}3\nrogue {3\n\"the Quick\"\n}3\n}2\n}1\n",
+      "gen_ctx": "f482e2cb40e3e03e"
+    },
+    {
+      "name": "open_chest",
+      "hash": "42fa21cd96f63231",
+      "gen_hash": "bc0a8dc78700e4b1",
+      "canon": "Hero open_chest(Hero h, Loot loot) {1\nout := h\nmatch loot {2\ncoins(n) {3\nout.gold += n\n}3\npotion(amount) {3\nout.hp = min(out.hp + amount, MAX_HP)\n}3\nitem(name) {3\nappend(out.bag, name)\n}3\nnothing {3\nprint(\"The chest is empty.\")\n}3\n}2\nturns += 1\nout\n}1\n",
+      "gen_canon": "Hero open_chest(Hero h, Loot loot) {1\nout := h\nmatch loot {2\ncoins(n) {3\nout.gold += n\n}3\npotion(amount) {3\nout.hp = min(out.hp + amount, MAX_HP)\n}3\nitem(name) {3\nappend(out.bag, name)\n}3\nnothing {3\nprint(\"The chest is empty.\")\n}3\n}2\nturns += 1\nout\n}1\n",
+      "gen_ctx": "81ad07423cbc17c3"
+    },
+    {
+      "name": "load",
+      "hash": "a0ba20cf75c64256",
+      "gen_hash": "d48581e127155010",
+      "canon": "!str load(str path) {1\ntext := read_file(path)\ntext\n}1\n",
+      "gen_canon": "!str load(str path) {1\ntext := read_file(path)\ntext\n}1\n",
+      "gen_ctx": "1e92c62e88ababd6"
+    },
+    {
+      "name": "count_chars",
+      "hash": "a8e3e93892fde2b9",
+      "gen_hash": "5a4e3884a3df39e3",
+      "canon": "!int count_chars(str path) {1\nlen(load(path))\n}1\n",
+      "gen_canon": "!int count_chars(str path) {1\nlen(load(path))\n}1\n",
+      "gen_ctx": "e1ac44f621549e45"
+    },
+    {
+      "name": "grid",
+      "hash": "c99f9dcda47c0dd4",
+      "gen_hash": "a251de4897d18ab0",
+      "canon": "[[int]] grid(int n) {1\n[[int]] rows = []\nfor y in n {2\n[int] row = []\nfor x in n {3\nappend(row, x * y)\n}3\nappend(rows, row)\n}2\nrows\n}1\n",
+      "gen_canon": "[[int]] grid(int n) {1\n[[int]] rows = []\nfor y in n {2\n[int] row = []\nfor x in n {3\nappend(row, x * y)\n}3\nappend(rows, row)\n}2\nrows\n}1\n",
+      "gen_ctx": "1e92c62e88ababd6"
+    },
+    {
+      "name": "mean",
+      "hash": "f0b554e3bb7546b6",
+      "gen_hash": "533eccb5786ffdb3",
+      "canon": "float mean([int] xs) {1\ntotal := 0\nfor x in xs {2\ntotal += x\n}2\nif len(xs) == 0 {2\n0.0\n}2\nfloat(total) / float(len(xs))\n}1\n",
+      "gen_canon": "float mean([int] xs) {1\ntotal := 0\nfor x in xs {2\ntotal += x\n}2\nif len(xs) == 0 {2\n0.0\n}2\nfloat(total) / float(len(xs))\n}1\n",
+      "gen_ctx": "1e92c62e88ababd6"
+    },
+    {
+      "name": "main",
+      "hash": "b2ae93fe65e16b0a",
+      "gen_hash": "f229aae0a3aecb64",
+      "canon": "!void main() {1\nhero := Hero{ name: \"Ayla\", class: Class.rogue, hp: 40, at: Pos{ x: 3, y: -4 } }\n[Loot] chests = [Loot.coins(25), Loot.potion(80), Loot.item(\"rope\"), Loot.nothing, Loot.item(\"lantern\")]\nfor loot in chests {2\nhero = open_chest(hero, loot)\n}2\nprint(hero.name, title(hero.class), \"hp:\", hero.hp, \"gold:\", hero.gold, \"items:\", len(hero.bag), \"chests:\", turns)\nfor item in hero.bag {2\nprint(\" -\", item, len(item), is_long(item))\n}2\nprint(hero.at.x, hero.at.y, abs(hero.at.y), hero.class, NAME, RATE, MAX_HP)\nprint(hero.pet orelse -1, hero.pet == null)\nhero.pet = 7\nprint(hero.pet orelse -1, hero.pet != null)\nxs := [4, 8, 15, 16, 23, 42]\nat := index_of(xs, 15)\nprint(at orelse -1, index_of(xs, 99) orelse -1, index_of(xs, 99) orelse index_of(xs, 42) orelse -2)\nprint(mean(xs), mean([]), clamp(150, 0, 100), small(3, 4), ratio * 2.0, 10 / 4, 10 % 4, 7.0 / 2.0)\ng := grid(4)\nprint(len(g), g[3][3], g[2][1])\ntotal := 0\nfor row in g {2\nfor v in row {3\nif v == 0 {4\ncontinue\n}4\nif v > 6 {4\nbreak\n}4\ntotal += v\n}3\n}2\nprint(\"total\", total)\nn := 0\nwhile n < 100 {2\nn += 7\nmatch hero.class {3\nrogue {4\nif n > 30 {5\nbreak\n}5\n}4\nelse {4\nn += 1000\n}4\n}3\n}2\nprint(\"n\", n, boss.name, boss.hp, len(boss.bag), len(seen))\nappend(seen, n)\nappend(seen, 2)\nseen[0] = seen[0] + seen[1]\nprint(seen[0], len(seen), not (n == 35) or true, n == 35 and turns == 5)\nfor i in 2..5 {2\nprint(\"i\", i)\n}2\na := \"abc\"\nb := \"abc\"\nprint(a == b, a != \"abd\", 1_000 * 3, -n, 0.1 + 0.2, 1.0 / 3.0, 100.0)\nwrite_file(\"st.txt\", \"12345\")\nprint(count_chars(\"st.txt\"))\ndelete_file(\"st.txt\")\n}1\n",
+      "gen_canon": "!void main() {1\nhero := Hero{ name: \"Ayla\", class: Class.rogue, hp: 40, at: Pos{ x: 3, y: -4 } }\n[Loot] chests = [Loot.coins(25), Loot.potion(80), Loot.item(\"rope\"), Loot.nothing, Loot.item(\"lantern\")]\nfor loot in chests {2\nhero = open_chest(hero, loot)\n}2\nprint(hero.name, title(hero.class), \"hp:\", hero.hp, \"gold:\", hero.gold, \"items:\", len(hero.bag), \"chests:\", turns)\nfor item in hero.bag {2\nprint(\" -\", item, len(item), is_long(item))\n}2\nprint(hero.at.x, hero.at.y, abs(hero.at.y), hero.class, NAME, RATE, MAX_HP)\nprint(hero.pet orelse -1, hero.pet == null)\nhero.pet = 7\nprint(hero.pet orelse -1, hero.pet != null)\nxs := [4, 8, 15, 16, 23, 42]\nat := index_of(xs, 15)\nprint(at orelse -1, index_of(xs, 99) orelse -1, index_of(xs, 99) orelse index_of(xs, 42) orelse -2)\nprint(mean(xs), mean([]), clamp(150, 0, 100), small(3, 4), ratio * 2.0, 10 / 4, 10 % 4, 7.0 / 2.0)\ng := grid(4)\nprint(len(g), g[3][3], g[2][1])\ntotal := 0\nfor row in g {2\nfor v in row {3\nif v == 0 {4\ncontinue\n}4\nif v > 6 {4\nbreak\n}4\ntotal += v\n}3\n}2\nprint(\"total\", total)\nn := 0\nwhile n < 100 {2\nn += 7\nmatch hero.class {3\nrogue {4\nif n > 30 {5\nbreak\n}5\n}4\nelse {4\nn += 1000\n}4\n}3\n}2\nprint(\"n\", n, boss.name, boss.hp, len(boss.bag), len(seen))\nappend(seen, n)\nappend(seen, 2)\nseen[0] = seen[0] + seen[1]\nprint(seen[0], len(seen), not (n == 35) or true, n == 35 and turns == 5)\nfor i in 2..5 {2\nprint(\"i\", i)\n}2\na := \"abc\"\nb := \"abc\"\nprint(a == b, a != \"abd\", 1_000 * 3, -n, 0.1 + 0.2, 1.0 / 3.0, 100.0)\nwrite_file(\"st.txt\", \"12345\")\nprint(count_chars(\"st.txt\"))\ndelete_file(\"st.txt\")\n}1\n",
+      "gen_ctx": "7adf7b28b53c0cb7"
+    }
+  ]
+}

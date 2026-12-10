@@ -1,0 +1,30 @@
+// Calling C from Yum. `extern` declares a C function with Yum types; yumc
+// converts each value to whatever the header really uses (`int`, `long`,
+// `const char *`, an enum). `extern type` is a pointer to a C type.
+// A law can check C code too. No `|` lines: no AI, no cost.
+
+enum Dir { north, south }
+extern type Counter;
+
+extern int hex_distance(int q1, int r1, int q2, int r2);
+extern float half(float x);
+extern bool is_even(int n);
+extern str greet(str name);
+extern Counter counter_new(int start);
+extern counter_add(Counter c, int n);
+extern int counter_get(Counter c);
+extern int dir_step(Dir d);
+
+int twice_distance(int q, int r) {
+    law twice_distance(q, r) >= 0 given q > -100 && q < 100 && r > -100 && r < 100;
+    hex_distance(0, 0, q, r) * 2;
+}
+
+main {
+    print("distance", hex_distance(0, 0, 2, -1), "twice", twice_distance(3, 3));
+    print("half", half(5.0), "even", is_even(4), is_even(7));
+    print(greet("yum"));
+    c := counter_new(10);
+    counter_add(c, 5);
+    print("counter", counter_get(c), "south step", dir_step(Dir.south));
+}

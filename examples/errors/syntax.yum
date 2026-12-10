@@ -1,0 +1,19 @@
+// Mistakes in how the code is written. yumc finds these while reading the
+// file, so it stops there: they are kept apart from errors.yum, whose
+// mistakes are found afterwards. Run: yumc check syntax.yum
+
+main {
+    n := 3
+    limit :: 10;
+    if n = 3 {                          // E036: can't assign in a condition; compare with `==`
+        print("three");
+    }
+    while n += 1 {                      // E036: nor change a variable here
+        print(n);
+    }
+    mask := 255;
+    if mask & 15 == 0 {                 // E037: needs parentheses: `(mask & 15) == 0`
+        print("low bits clear");
+    }
+    print(limit orelse 1 == 2);         // E037: `orelse` mixed with `==`: `(limit orelse 1) == 2`
+}

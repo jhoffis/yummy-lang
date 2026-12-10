@@ -155,7 +155,7 @@ const ApiBody = struct {
 };
 
 /// Price per million tokens (input, output) for cost reports on the api backend.
-fn price(model: []const u8) ?[2]f64 {
+pub fn price(model: []const u8) ?[2]f64 {
     const table = .{
         .{ "claude-opus-5-5", 4.0, 20.0 },  .{ "claude-sonnet-5-5", 2.0, 10.0 }, .{ "claude-haiku-5-5", 0.10, 0.50 },
         .{ "claude-fable-5-2", 8.0, 40.0 }, .{ "claude-opus-5", 5.0, 25.0 },     .{ "claude-sonnet-5", 2.0, 10.0 },

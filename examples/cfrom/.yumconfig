@@ -1,0 +1,6 @@
+# cfrom example: Yum code that calls your own C code (see ../README.md)
+target    = zig
+main      = cfrom.yum
+c_headers = hexc.h          # what the `extern` lines are checked against
+c_include = csrc            # where the headers are
+c_sources = csrc/hexc.c     # C files compiled into the program

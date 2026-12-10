@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "source": "files.yum",
+  "target": "zig",
+  "prelude_hash": "3779de35844522cd",
+  "fns": [
+    {
+      "name": "main",
+      "hash": "c8de8075932bfca3",
+      "gen_hash": "84a167bfd1cd3701",
+      "canon": "!void main() {1\nmake_folder(\"scratch/notes\")\nwrite_file(\"scratch/notes/todo.txt\", \"buy flour\\n\")\nappend_file(\"scratch/notes/todo.txt\", \"bake bread\\n\")\nwrite_file(\"scratch/hello.txt\", \"hi\\n\")\nprint(read_file(\"scratch/notes/todo.txt\"))\nfor name in list_folder(\"scratch\") {2\nprint(\"in scratch:\", name)\n}2\ndelete_file(\"scratch/hello.txt\")\nprint(\"hello.txt still there?\", file_exists(\"scratch/hello.txt\"))\ndelete_folder(\"scratch\")\nprint(\"scratch still there?\", file_exists(\"scratch\"))\n}1\n",
+      "gen_canon": "!void main() {1\nmake_folder(\"scratch/notes\")\nwrite_file(\"scratch/notes/todo.txt\", \"buy flour\\n\")\nappend_file(\"scratch/notes/todo.txt\", \"bake bread\\n\")\nwrite_file(\"scratch/hello.txt\", \"hi\\n\")\nprint(read_file(\"scratch/notes/todo.txt\"))\nfor name in list_folder(\"scratch\") {2\nprint(\"in scratch:\", name)\n}2\ndelete_file(\"scratch/hello.txt\")\nprint(\"hello.txt still there?\", file_exists(\"scratch/hello.txt\"))\ndelete_folder(\"scratch\")\nprint(\"scratch still there?\", file_exists(\"scratch\"))\n}1\n",
+      "gen_ctx": "71ebe515bf2d0c90"
+    }
+  ]
+}

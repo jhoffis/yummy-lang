@@ -1,12 +1,12 @@
-const MAX_AREA: int = 1000
+MAX_AREA :: 1000;
 
-fn clamp(x: int, lo: int, hi: int) -> int {
-    law clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi
+int clamp(int x, int lo, int hi) {
+    law clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi;
     if x < lo {
-        < lo
+        lo;
     }
     if x > hi {
-        < hi
+        hi;
     }
-    < x
+    x;
 }

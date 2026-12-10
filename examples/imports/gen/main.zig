@@ -31,16 +31,15 @@ pub const Shape = union(enum) {
 pub fn main() void {
     const shapes: std.ArrayList(Shape) = yum_list1: { var yum_l1: std.ArrayList(Shape) = .empty; yum_l1.appendSlice(std.heap.page_allocator, &[_]Shape{ Shape{ .rect = Rect{ .w = 3, .h = 4 } }, Shape{ .circle = 2.0 }, Shape{ .rect = Rect{ .w = 50, .h = 50 } } }) catch @panic("out of memory"); break :yum_list1 yum_l1; };
     for (shapes.items) |s| {
-        std.debug.print("{s} {d}\n", .{ "area:", area(s) });
+        std.debug.print("{s} {d}\n", .{ "area:", @as(f64, area(s)) });
     }
     std.debug.print("{s} {d}\n", .{ "clamp(15, 0, 10) =", clamp(15, 0, 10) });
-    return;
 }
 // yum:end fn main
 
 // yum:begin fn area
 // yum:compiled
-// yum:L28
+// yum:L27
 pub fn area(s: Shape) f64 {
     switch (s) {
         .rect => |r| {
@@ -55,8 +54,9 @@ pub fn area(s: Shape) f64 {
 
 // yum:begin fn clamp
 // yum:compiled
-// yum:L41
+// yum:L40
 pub fn clamp(x: i64, lo: i64, hi: i64) i64 {
+    // law: clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi
     if ((x < lo)) {
         return lo;
     }
@@ -73,16 +73,32 @@ const yum_law = struct {
     const ints = [_]i64{ 0, 1, -1, 2, -2, 3, -3, 7, 10, -10, 100, -100, 255, 256, 1000, -1000, 65535, 1_000_000, -1_000_000 };
     const floats = [_]f64{ 0, 1, -1, 0.5, -0.5, 3.14159, 100, -100, 1e6, -1e6, 1e-9 };
     const bools = [_]bool{ false, true };
+    fn intsOf(comptime T: type) []const T {
+        const vals = comptime blk: {
+            var tmp: [ints.len]T = undefined;
+            var n: usize = 0;
+            for (ints) |v| if (std.math.cast(T, v)) |x| {
+                tmp[n] = x;
+                n += 1;
+            };
+            const out: [n]T = tmp[0..n].*;
+            break :blk out;
+        };
+        return &vals;
+    }
+    fn randInt(comptime T: type, r: std.Random) T {
+        return r.intRangeAtMost(T, @max(std.math.minInt(T), -1_000_000), @min(std.math.maxInt(T), 1_000_000));
+    }
     const strs = [_][]const u8{ "", "a", "A", "hello", "Hei verden", " leading", "trailing ", "\xc3\x86\xc3\x98\xc3\x85 \xc3\xa6\xc3\xb8\xc3\xa5", "line\nbreak", "a somewhat longer string with several words in it" };
 };
 
-test "law main.yum:42 (clamp): clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi" {
+test "law main.yum:41 (clamp): clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi" {
     var yum_checked: usize = 0;
     const Check = struct {
         fn run(yum_x: i64, yum_lo: i64, yum_hi: i64) !bool {
             if (!((yum_lo <= yum_hi))) return false;
             if (!(((clamp(yum_x, yum_lo, yum_hi) >= yum_lo) and (clamp(yum_x, yum_lo, yum_hi) <= yum_hi)))) {
-                std.debug.print("\nLAW FAILED  main.yum:42  in fn clamp\n    clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\n  is false for\n", .{});
+                std.debug.print("\nLAW FAILED  main.yum:41  in fn clamp\n    clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\n  is false for\n", .{});
                 std.debug.print("      x = {d}\n", .{yum_x});
                 std.debug.print("      lo = {d}\n", .{yum_lo});
                 std.debug.print("      hi = {d}\n", .{yum_hi});
@@ -97,15 +113,15 @@ test "law main.yum:42 (clamp): clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi
     }}}
     // random samples (fixed seed, so failures are reproducible)
     var yum_prng = std.Random.DefaultPrng.init(0x59554d);
-    const yum_r = yum_prng.random();
+    const yum_rng = yum_prng.random();
     for (0..2000) |_| {
-        const yum_x: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
-        const yum_lo: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
-        const yum_hi: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
+        const yum_x: i64 = yum_law.randInt(i64, yum_rng);
+        const yum_lo: i64 = yum_law.randInt(i64, yum_rng);
+        const yum_hi: i64 = yum_law.randInt(i64, yum_rng);
         if (try Check.run(yum_x, yum_lo, yum_hi)) yum_checked += 1;
     }
     if (yum_checked == 0) {
-        std.debug.print("\nLAW VACUOUS  main.yum:42  in fn clamp\n    clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\n  no input satisfied `given`, so nothing was checked\n", .{});
+        std.debug.print("\nLAW VACUOUS  main.yum:41  in fn clamp\n    clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\n  no input satisfied `given`, so nothing was checked\n", .{});
         return error.LawVacuous;
     }
 }

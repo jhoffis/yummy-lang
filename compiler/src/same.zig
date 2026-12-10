@@ -35,7 +35,7 @@ pub fn compare(old: []const u8, new: []const u8) Result {
         if (u.eql(la, lb)) continue;
         const pa = split(la);
         const pb = split(lb);
-        // the code part (indentation, keywords, calls, `~ key:`) must be identical
+        // the code part (block depths, keywords, calls, `~ key:`) must be identical
         if (!u.eql(pa.code, pb.code) or !u.eql(pa.tail, pb.tail)) return .{ .verdict = .changed };
         if (pa.prose.len == 0 and pb.prose.len == 0) return .{ .verdict = .changed };
         if (cosmetic(pa.prose, pb.prose)) continue;
@@ -64,18 +64,31 @@ const Parts = struct { code: []const u8, prose: []const u8, tail: []const u8 };
 fn split(line: []const u8) Parts {
     var body = line;
     var tail: []const u8 = "";
-    if (std.mem.endsWith(u8, body, " {")) {
-        tail = " {";
-        body = body[0 .. body.len - 2];
+    // a block opener ends in ` {N` (N = the depth yumc numbered it with)
+    var k = body.len;
+    while (k > 0 and std.ascii.isDigit(body[k - 1])) k -= 1;
+    if (k < body.len and k >= 2 and body[k - 1] == '{' and body[k - 2] == ' ') {
+        tail = body[k - 2 ..];
+        body = body[0 .. k - 2];
     }
     const t = u.trim(body);
+    // `§ text`: the whole note is prose
+    if (u.startsWith(t, "§ ")) {
+        const at = std.mem.indexOf(u8, body, "§ ").? + 3;
+        return .{ .code = body[0..at], .prose = body[at..], .tail = tail };
+    }
     // `~ key: value`: the value is the vibe, written in prose
     if (u.startsWith(t, "~ ")) {
         if (std.mem.indexOfScalar(u8, body, ':')) |c| return .{ .code = body[0 .. c + 1], .prose = body[c + 1 ..], .tail = tail };
     }
-    // `| text`, `if | text`, `} else if | text`, `law | text`, `let x: T | text`
-    if (std.mem.indexOf(u8, body, "| ")) |bar| {
-        if (!inString(body, bar)) return .{ .code = body[0 .. bar + 2], .prose = body[bar + 2 ..], .tail = tail };
+    // `| text`, `if | text`, `} else if | text`, `} unless | text`, `law | text`,
+    // `int x | text` (but not the `||` operator)
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, body, from, "| ")) |bar| {
+        from = bar + 1;
+        if (bar > 0 and body[bar - 1] == '|') continue;
+        if (inString(body, bar)) continue;
+        return .{ .code = body[0 .. bar + 2], .prose = body[bar + 2 ..], .tail = tail };
     }
     return .{ .code = body, .prose = "", .tail = tail };
 }
@@ -210,10 +223,11 @@ test "essentially the same" {
     try T.expect(!cosmetic("print `name`", "print `game`"));
     try T.expect(!cosmetic("player can jump", "player can't jump"));
 
-    const old = "fn game() {\n    ~ style: 3D\n    | make player\n    law add(1, 2) == 3\n}\n";
-    try T.expectEqual(Verdict.same, compare(old, "fn game() {\n    ~ style: 3d\n    | Make the player.\n    law add(2, 1) == 3\n}\n").verdict);
-    try T.expectEqual(Verdict.unsure, compare(old, "fn game() {\n    ~ style: 3D\n    | create the hero\n    law add(1, 2) == 3\n}\n").verdict);
-    try T.expectEqual(Verdict.changed, compare(old, "fn game() {\n    ~ style: 3D\n    | make player\n    | make terrain\n}\n").verdict);
-    try T.expectEqual(Verdict.changed, compare(old, "fn game(x: int) {\n    ~ style: 3D\n    | make player\n}\n").verdict);
-    try T.expectEqual(Verdict.unsure, compare(old, "fn game() {\n    ~ style: 2D pixel art\n    | make player\n}\n").verdict);
+    const old = "game() {1\n~ style: 3D\n| make player\n§ keep it short\nlaw add(1, 2) == 3\n}1\n";
+    try T.expectEqual(Verdict.same, compare(old, "game() {1\n~ style: 3d\n| Make the player.\n§ Keep it short!\nlaw add(2, 1) == 3\n}1\n").verdict);
+    try T.expectEqual(Verdict.unsure, compare(old, "game() {1\n~ style: 3D\n| create the hero\n§ keep it short\nlaw add(1, 2) == 3\n}1\n").verdict);
+    try T.expectEqual(Verdict.unsure, compare(old, "game() {1\n~ style: 3D\n| make player\n§ keep it long\nlaw add(1, 2) == 3\n}1\n").verdict);
+    try T.expectEqual(Verdict.changed, compare(old, "game() {1\n~ style: 3D\n| make player\n| make terrain\n}1\n").verdict);
+    try T.expectEqual(Verdict.changed, compare(old, "game(int x) {1\n~ style: 3D\n| make player\n}1\n").verdict);
+    try T.expectEqual(Verdict.unsure, compare(old, "game() {1\n~ style: 2D pixel art\n| make player\n§ keep it short\nlaw add(1, 2) == 3\n}1\n").verdict);
 }

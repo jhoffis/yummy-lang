@@ -1,84 +1,85 @@
-// while and for loops, break and continue, and lists. All code, no prose:
-// compiled without the AI.
+// Loops, lists and the ordinary operators. No `|` lines: no AI, no cost.
 
-// FizzBuzz with a while loop and %.
-fn fizzbuzz(limit: int) {
-    var n = 1
+fizzbuzz(int limit) {
+    n := 1;
     while n <= limit {
         if n % 15 == 0 {
-            print("FizzBuzz")
+            print("FizzBuzz");
         } else if n % 3 == 0 {
-            print("Fizz")
+            print("Fizz");
         } else if n % 5 == 0 {
-            print("Buzz")
+            print("Buzz");
         } else {
-            print(n)
+            print(n);
         }
-        n += 1
+        n++;
     }
-    <
 }
 
-// Primes below `limit`: a for loop over a range, a nested loop, and break.
-fn primes(limit: int) -> [int] {
-    var found: [int] = []
+[int] primes(int limit) {
+    [int] found = [];
     for candidate in 2..limit {
-        var prime = true
+        prime := true;
         for d in 2..candidate {
             if d * d > candidate {
-                break
+                break;
             }
             if candidate % d == 0 {
-                prime = false
-                break
+                prime = false;
+                break;
             }
         }
         if prime {
-            append(found, candidate)
+            append(found, candidate);
         }
     }
-    < found
+    found;
 }
 
-// for over a list, skipping some items with continue.
-fn sum_odd(nums: [int]) -> int {
-    var total = 0
+int sum_odd([int] nums) {
+    total := 0;
     for n in nums {
         if n % 2 == 0 {
-            continue
+            continue;
         }
-        total += n
+        total += n;
     }
-    < total
+    total;
 }
 
-// while true runs until break.
-fn countdown(from: int) -> int {
-    var k = from
-    var ticks = 0
-    while true {
-        k -= 3
-        ticks += 1
+int countdown(int from) {
+    k := from;
+    ticks := 0;
+    while {                    // the same as `while true {`
+        k -= 3;
+        ticks++;
         if k < 0 {
-            break
+            break;
         }
     }
-    < ticks
+    ticks;
 }
 
-fn main() {
-    fizzbuzz(15)
+/* u8 is a specific integer type. `bits` is an `int`, any integer:
+   the mask made from it adapts to the u8 it meets. */
+u8 low_bits(u8 value, int bits) {
+    mask := (1 << bits) - 1;
+    value & mask;
+}
 
-    ps = primes(30)
-    print("primes below 30:", len(ps), "of them, the last is", ps[len(ps) - 1])
-
-    var nums: [int] = [3, 8, 1, 9, 4]
-    append(nums, 7)
-    for i in 0..len(nums) {
-        nums[i] = nums[i] * 10
+main {
+    fizzbuzz(15);
+    ps := primes(30);
+    print("primes below 30:", len(ps), "of them, the last is", ps[len(ps) - 1]);
+    [int] nums = [3, 8, 1, 9, 4];
+    append(nums, 7);
+    for i in len(nums) {
+        nums[i] = nums[i] * 10;
     }
-    print("sum of odd primes below 30:", sum_odd(ps))
-    print("nums[0] after scaling:", nums[0])
-    print("countdown from 10 takes", countdown(10), "ticks")
-    <
+    print("sum of odd primes below 30:", sum_odd(ps));
+    print("nums[0] after scaling:", nums[0]);
+    print("countdown from 10 takes", countdown(10), "ticks");
+    print("low 4 bits of 181:", low_bits(181, 4), "\t6 ^ 3 =", 6 ^ 3, "\t1 << 10 =", 1 << 10);
+    print("min, max, abs:", min(3, 8), max(3, 8), abs(3 - 8));
+    assert(len(nums) == 6 && !(nums[0] < 0 || nums[0] > 100));
 }

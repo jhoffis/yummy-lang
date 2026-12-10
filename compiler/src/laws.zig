@@ -71,9 +71,11 @@ fn mentions(e: ast.Expr, name: []const u8) bool {
     };
 }
 
-fn edgeCount(ty: []const u8) usize {
+fn edgeCount(file: ast.File, ty: []const u8) usize {
+    // an enum: every value is an edge
+    if (ast.findType(file, ty)) |td| return td.fields.len;
     if (u.eql(ty, "bool")) return 2;
-    if (u.eql(ty, "int")) return 19;
+    if (ast.isInt(ty)) return 19;
     if (u.eql(ty, "float")) return 11;
     return 10; // str
 }
@@ -81,15 +83,19 @@ fn edgeCount(ty: []const u8) usize {
 fn edgeArray(ty: []const u8) []const u8 {
     if (u.eql(ty, "bool")) return "yum_law.bools";
     if (u.eql(ty, "int")) return "yum_law.ints";
+    // the edge values that fit the specific integer type
+    if (ast.isInt(ty)) return u.fmt("yum_law.intsOf({s})", .{ty});
     if (u.eql(ty, "float")) return "yum_law.floats";
+    if (!u.eql(ty, "str")) return u.fmt("std.enums.values({s})", .{ty});
     return "yum_law.strs";
 }
 
 fn randomValue(ty: []const u8) []const u8 {
-    if (u.eql(ty, "bool")) return "yum_r.boolean()";
-    if (u.eql(ty, "int")) return "yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000)";
-    if (u.eql(ty, "float")) return "(yum_r.float(f64) - 0.5) * 2_000_000.0";
-    return "yum_law.strs[yum_r.uintLessThan(usize, yum_law.strs.len)]";
+    if (u.eql(ty, "bool")) return "yum_rng.boolean()";
+    if (ast.isInt(ty)) return u.fmt("yum_law.randInt({s}, yum_rng)", .{zigType(ty)});
+    if (u.eql(ty, "float")) return "(yum_rng.float(f64) - 0.5) * 2_000_000.0";
+    if (!u.eql(ty, "str")) return u.fmt("std.enums.values({s})[yum_rng.uintLessThan(usize, std.enums.values({s}).len)]", .{ ty, ty });
+    return "yum_law.strs[yum_rng.uintLessThan(usize, yum_law.strs.len)]";
 }
 
 fn escapeZig(s: []const u8) []const u8 {
@@ -134,7 +140,7 @@ fn lawTest(out: *u.Str, file: ast.File, f: ast.Fn, l: ast.Law) void {
     u.put(out, "                return error.LawFailed;\n            }\n            return true;\n        }\n    };\n");
 
     var product: usize = 1;
-    for (params) |p| product *|= edgeCount(p.ty);
+    for (params) |p| product *|= edgeCount(file, p.ty);
     const call_args = blk: {
         var s: u.Str = .empty;
         for (params, 0..) |p, i| {
@@ -156,7 +162,7 @@ fn lawTest(out: *u.Str, file: ast.File, f: ast.Fn, l: ast.Law) void {
         }
         const samples: usize = if (product <= exhaustive_limit) random_samples else random_samples * 10;
         u.putf(out, "    // random samples (fixed seed, so failures are reproducible)\n", .{});
-        u.putf(out, "    var yum_prng = std.Random.DefaultPrng.init(0x59554d);\n    const yum_r = yum_prng.random();\n", .{});
+        u.putf(out, "    var yum_prng = std.Random.DefaultPrng.init(0x59554d);\n    const yum_rng = yum_prng.random();\n", .{});
         u.putf(out, "    for (0..{d}) |_| {{\n", .{samples});
         for (params) |p| u.putf(out, "        const yum_{s}: {s} = {s};\n", .{ p.name, zigType(p.ty), randomValue(p.ty) });
         u.putf(out, "        if (try Check.run({s})) yum_checked += 1;\n    }}\n", .{call_args});
@@ -175,18 +181,17 @@ fn valueFormat(p: ast.Param) struct { []const u8, []const u8 } {
     const name = u.fmt("yum_{s}", .{p.name});
     if (u.eql(p.ty, "str")) return .{ "\\\"{s}\\\"", name };
     if (u.eql(p.ty, "bool")) return .{ "{s}", u.fmt("if ({s}) \"true\" else \"false\"", .{name}) };
+    if (!ast.isInt(p.ty) and !u.eql(p.ty, "float")) return .{ "{s}", u.fmt("@tagName({s})", .{name}) };
     return .{ "{d}", name };
 }
 
 pub fn zigType(t: []const u8) []const u8 {
-    if (u.eql(t, "int")) return "i64";
-    if (u.eql(t, "float")) return "f64";
-    if (u.eql(t, "str")) return "[]const u8";
-    return t;
+    return emit.zigType(t);
 }
 
 /// The compiler-owned `laws` section, or "" if there are no expression laws.
 pub fn section(cfg: Config, file: ast.File) []const u8 {
+    if (u.eql(cfg.target, "c")) return @import("emit_c.zig").lawsSection(cfg, file);
     if (!u.eql(cfg.target, "zig")) return "";
     var out: u.Str = .empty;
     var any = false;
@@ -204,6 +209,22 @@ pub fn section(cfg: Config, file: ast.File) []const u8 {
                     \\    const ints = [_]i64{ 0, 1, -1, 2, -2, 3, -3, 7, 10, -10, 100, -100, 255, 256, 1000, -1000, 65535, 1_000_000, -1_000_000 };
                     \\    const floats = [_]f64{ 0, 1, -1, 0.5, -0.5, 3.14159, 100, -100, 1e6, -1e6, 1e-9 };
                     \\    const bools = [_]bool{ false, true };
+                    \\    fn intsOf(comptime T: type) []const T {
+                    \\        const vals = comptime blk: {
+                    \\            var tmp: [ints.len]T = undefined;
+                    \\            var n: usize = 0;
+                    \\            for (ints) |v| if (std.math.cast(T, v)) |x| {
+                    \\                tmp[n] = x;
+                    \\                n += 1;
+                    \\            };
+                    \\            const out: [n]T = tmp[0..n].*;
+                    \\            break :blk out;
+                    \\        };
+                    \\        return &vals;
+                    \\    }
+                    \\    fn randInt(comptime T: type, r: std.Random) T {
+                    \\        return r.intRangeAtMost(T, @max(std.math.minInt(T), -1_000_000), @min(std.math.maxInt(T), 1_000_000));
+                    \\    }
                     \\    const strs = [_][]const u8{ "", "a", "A", "hello", "Hei verden", " leading", "trailing ", "\xc3\x86\xc3\x98\xc3\x85 \xc3\xa6\xc3\xb8\xc3\xa5", "line\nbreak", "a somewhat longer string with several words in it" };
                     \\};
                     \\

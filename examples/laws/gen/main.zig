@@ -12,6 +12,8 @@ const std = @import("std");
 // yum:compiled
 // yum:L5
 pub fn clamp(x: i64, lo: i64, hi: i64) i64 {
+    // law: clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi
+    // law: lo <= x and x <= hi => clamp(x, lo, hi) == x
     if ((x < lo)) {
         return lo;
     }
@@ -22,42 +24,60 @@ pub fn clamp(x: i64, lo: i64, hi: i64) i64 {
 }
 // yum:end fn clamp
 
-// yum:begin fn max
+// yum:begin fn largest
 // yum:compiled
 // yum:L17
-pub fn max(a: i64, b: i64) i64 {
+pub fn largest(a: i64, b: i64) i64 {
+    // law: largest(a, b) == largest(b, a)
+    // law: largest(a, b) >= a and largest(a, b) >= b
+    // law: largest(a, b) == max(a, b)
     if ((a > b)) {
         return a;
     }
     return b;
 }
-// yum:end fn max
+// yum:end fn largest
 
 // yum:begin fn is_even
 // yum:compiled
-// yum:L26
+// yum:L27
 pub fn is_even(n: i64) bool {
+    // law: is_even(n) == is_even(n + 2)
+    // law: is_even(n * 2)
+    // law: not is_even(n * 2 + 1)
     return (@rem(n, 2) == 0);
 }
 // yum:end fn is_even
 
 // yum:begin fn average
 // yum:compiled
-// yum:L33
+// yum:L34
 pub fn average(a: f64, b: f64) f64 {
+    // law: average(a, a) == a
+    // law: a <= b => average(a, b) >= a and average(a, b) <= b
     return ((a + b) / 2.0);
 }
 // yum:end fn average
 
+// yum:begin fn halve
+// yum:compiled
+// yum:L41
+pub fn halve(n: u8) u8 {
+    // law: halve(n) <= n
+    // law: halve(n) * 2 == n given n % 2 == 0
+    return @divTrunc(n, 2);
+}
+// yum:end fn halve
+
 // yum:begin fn main
 // yum:compiled
-// yum:L39
+// yum:L47
 pub fn main() void {
     std.debug.print("{s} {d}\n", .{ "clamp(15, 0, 10) =", clamp(15, 0, 10) });
-    std.debug.print("{s} {d}\n", .{ "max(3, 7) =", max(3, 7) });
+    std.debug.print("{s} {d}\n", .{ "largest(3, 7) =", largest(3, 7) });
     std.debug.print("{s} {s}\n", .{ "is_even(42) =", if (is_even(42)) "true" else "false" });
-    std.debug.print("{s} {d}\n", .{ "average(1.5, 2.5) =", average(1.5, 2.5) });
-    return;
+    std.debug.print("{s} {d}\n", .{ "average(1.5, 2.5) =", @as(f64, average(1.5, 2.5)) });
+    std.debug.print("{s} {d}\n", .{ "halve(200) =", halve(200) });
 }
 // yum:end fn main
 
@@ -67,6 +87,22 @@ const yum_law = struct {
     const ints = [_]i64{ 0, 1, -1, 2, -2, 3, -3, 7, 10, -10, 100, -100, 255, 256, 1000, -1000, 65535, 1_000_000, -1_000_000 };
     const floats = [_]f64{ 0, 1, -1, 0.5, -0.5, 3.14159, 100, -100, 1e6, -1e6, 1e-9 };
     const bools = [_]bool{ false, true };
+    fn intsOf(comptime T: type) []const T {
+        const vals = comptime blk: {
+            var tmp: [ints.len]T = undefined;
+            var n: usize = 0;
+            for (ints) |v| if (std.math.cast(T, v)) |x| {
+                tmp[n] = x;
+                n += 1;
+            };
+            const out: [n]T = tmp[0..n].*;
+            break :blk out;
+        };
+        return &vals;
+    }
+    fn randInt(comptime T: type, r: std.Random) T {
+        return r.intRangeAtMost(T, @max(std.math.minInt(T), -1_000_000), @min(std.math.maxInt(T), 1_000_000));
+    }
     const strs = [_][]const u8{ "", "a", "A", "hello", "Hei verden", " leading", "trailing ", "\xc3\x86\xc3\x98\xc3\x85 \xc3\xa6\xc3\xb8\xc3\xa5", "line\nbreak", "a somewhat longer string with several words in it" };
 };
 
@@ -91,11 +127,11 @@ test "law laws.yum:6 (clamp): clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi 
     }}}
     // random samples (fixed seed, so failures are reproducible)
     var yum_prng = std.Random.DefaultPrng.init(0x59554d);
-    const yum_r = yum_prng.random();
+    const yum_rng = yum_prng.random();
     for (0..2000) |_| {
-        const yum_x: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
-        const yum_lo: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
-        const yum_hi: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
+        const yum_x: i64 = yum_law.randInt(i64, yum_rng);
+        const yum_lo: i64 = yum_law.randInt(i64, yum_rng);
+        const yum_hi: i64 = yum_law.randInt(i64, yum_rng);
         if (try Check.run(yum_x, yum_lo, yum_hi)) yum_checked += 1;
     }
     if (yum_checked == 0) {
@@ -124,11 +160,11 @@ test "law laws.yum:7 (clamp): lo <= x and x <= hi => clamp(x, lo, hi) == x" {
     }}}
     // random samples (fixed seed, so failures are reproducible)
     var yum_prng = std.Random.DefaultPrng.init(0x59554d);
-    const yum_r = yum_prng.random();
+    const yum_rng = yum_prng.random();
     for (0..2000) |_| {
-        const yum_x: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
-        const yum_lo: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
-        const yum_hi: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
+        const yum_x: i64 = yum_law.randInt(i64, yum_rng);
+        const yum_lo: i64 = yum_law.randInt(i64, yum_rng);
+        const yum_hi: i64 = yum_law.randInt(i64, yum_rng);
         if (try Check.run(yum_x, yum_lo, yum_hi)) yum_checked += 1;
     }
     if (yum_checked == 0) {
@@ -137,12 +173,12 @@ test "law laws.yum:7 (clamp): lo <= x and x <= hi => clamp(x, lo, hi) == x" {
     }
 }
 
-test "law laws.yum:18 (max): max(a, b) == max(b, a)" {
+test "law laws.yum:18 (largest): largest(a, b) == largest(b, a)" {
     var yum_checked: usize = 0;
     const Check = struct {
         fn run(yum_a: i64, yum_b: i64) !bool {
-            if (!((max(yum_a, yum_b) == max(yum_b, yum_a)))) {
-                std.debug.print("\nLAW FAILED  laws.yum:18  in fn max\n    max(a, b) == max(b, a)\n  is false for\n", .{});
+            if (!((largest(yum_a, yum_b) == largest(yum_b, yum_a)))) {
+                std.debug.print("\nLAW FAILED  laws.yum:18  in fn largest\n    largest(a, b) == largest(b, a)\n  is false for\n", .{});
                 std.debug.print("      a = {d}\n", .{yum_a});
                 std.debug.print("      b = {d}\n", .{yum_b});
                 return error.LawFailed;
@@ -156,24 +192,24 @@ test "law laws.yum:18 (max): max(a, b) == max(b, a)" {
     }}
     // random samples (fixed seed, so failures are reproducible)
     var yum_prng = std.Random.DefaultPrng.init(0x59554d);
-    const yum_r = yum_prng.random();
+    const yum_rng = yum_prng.random();
     for (0..2000) |_| {
-        const yum_a: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
-        const yum_b: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
+        const yum_a: i64 = yum_law.randInt(i64, yum_rng);
+        const yum_b: i64 = yum_law.randInt(i64, yum_rng);
         if (try Check.run(yum_a, yum_b)) yum_checked += 1;
     }
     if (yum_checked == 0) {
-        std.debug.print("\nLAW VACUOUS  laws.yum:18  in fn max\n    max(a, b) == max(b, a)\n  no input satisfied `given`, so nothing was checked\n", .{});
+        std.debug.print("\nLAW VACUOUS  laws.yum:18  in fn largest\n    largest(a, b) == largest(b, a)\n  no input satisfied `given`, so nothing was checked\n", .{});
         return error.LawVacuous;
     }
 }
 
-test "law laws.yum:19 (max): max(a, b) >= a and max(a, b) >= b" {
+test "law laws.yum:19 (largest): largest(a, b) >= a and largest(a, b) >= b" {
     var yum_checked: usize = 0;
     const Check = struct {
         fn run(yum_a: i64, yum_b: i64) !bool {
-            if (!(((max(yum_a, yum_b) >= yum_a) and (max(yum_a, yum_b) >= yum_b)))) {
-                std.debug.print("\nLAW FAILED  laws.yum:19  in fn max\n    max(a, b) >= a and max(a, b) >= b\n  is false for\n", .{});
+            if (!(((largest(yum_a, yum_b) >= yum_a) and (largest(yum_a, yum_b) >= yum_b)))) {
+                std.debug.print("\nLAW FAILED  laws.yum:19  in fn largest\n    largest(a, b) >= a and largest(a, b) >= b\n  is false for\n", .{});
                 std.debug.print("      a = {d}\n", .{yum_a});
                 std.debug.print("      b = {d}\n", .{yum_b});
                 return error.LawFailed;
@@ -187,24 +223,55 @@ test "law laws.yum:19 (max): max(a, b) >= a and max(a, b) >= b" {
     }}
     // random samples (fixed seed, so failures are reproducible)
     var yum_prng = std.Random.DefaultPrng.init(0x59554d);
-    const yum_r = yum_prng.random();
+    const yum_rng = yum_prng.random();
     for (0..2000) |_| {
-        const yum_a: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
-        const yum_b: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
+        const yum_a: i64 = yum_law.randInt(i64, yum_rng);
+        const yum_b: i64 = yum_law.randInt(i64, yum_rng);
         if (try Check.run(yum_a, yum_b)) yum_checked += 1;
     }
     if (yum_checked == 0) {
-        std.debug.print("\nLAW VACUOUS  laws.yum:19  in fn max\n    max(a, b) >= a and max(a, b) >= b\n  no input satisfied `given`, so nothing was checked\n", .{});
+        std.debug.print("\nLAW VACUOUS  laws.yum:19  in fn largest\n    largest(a, b) >= a and largest(a, b) >= b\n  no input satisfied `given`, so nothing was checked\n", .{});
         return error.LawVacuous;
     }
 }
 
-test "law laws.yum:27 (is_even): is_even(n) == is_even(n + 2)" {
+test "law laws.yum:20 (largest): largest(a, b) == max(a, b)" {
+    var yum_checked: usize = 0;
+    const Check = struct {
+        fn run(yum_a: i64, yum_b: i64) !bool {
+            if (!((largest(yum_a, yum_b) == @as(i64, @max(yum_a, yum_b))))) {
+                std.debug.print("\nLAW FAILED  laws.yum:20  in fn largest\n    largest(a, b) == max(a, b)\n  is false for\n", .{});
+                std.debug.print("      a = {d}\n", .{yum_a});
+                std.debug.print("      b = {d}\n", .{yum_b});
+                return error.LawFailed;
+            }
+            return true;
+        }
+    };
+    // every combination of edge values
+    for (yum_law.ints) |yum_a| { for (yum_law.ints) |yum_b| { 
+        if (try Check.run(yum_a, yum_b)) yum_checked += 1;
+    }}
+    // random samples (fixed seed, so failures are reproducible)
+    var yum_prng = std.Random.DefaultPrng.init(0x59554d);
+    const yum_rng = yum_prng.random();
+    for (0..2000) |_| {
+        const yum_a: i64 = yum_law.randInt(i64, yum_rng);
+        const yum_b: i64 = yum_law.randInt(i64, yum_rng);
+        if (try Check.run(yum_a, yum_b)) yum_checked += 1;
+    }
+    if (yum_checked == 0) {
+        std.debug.print("\nLAW VACUOUS  laws.yum:20  in fn largest\n    largest(a, b) == max(a, b)\n  no input satisfied `given`, so nothing was checked\n", .{});
+        return error.LawVacuous;
+    }
+}
+
+test "law laws.yum:28 (is_even): is_even(n) == is_even(n + 2)" {
     var yum_checked: usize = 0;
     const Check = struct {
         fn run(yum_n: i64) !bool {
             if (!((is_even(yum_n) == is_even((yum_n + 2))))) {
-                std.debug.print("\nLAW FAILED  laws.yum:27  in fn is_even\n    is_even(n) == is_even(n + 2)\n  is false for\n", .{});
+                std.debug.print("\nLAW FAILED  laws.yum:28  in fn is_even\n    is_even(n) == is_even(n + 2)\n  is false for\n", .{});
                 std.debug.print("      n = {d}\n", .{yum_n});
                 return error.LawFailed;
             }
@@ -217,23 +284,23 @@ test "law laws.yum:27 (is_even): is_even(n) == is_even(n + 2)" {
     }
     // random samples (fixed seed, so failures are reproducible)
     var yum_prng = std.Random.DefaultPrng.init(0x59554d);
-    const yum_r = yum_prng.random();
+    const yum_rng = yum_prng.random();
     for (0..2000) |_| {
-        const yum_n: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
+        const yum_n: i64 = yum_law.randInt(i64, yum_rng);
         if (try Check.run(yum_n)) yum_checked += 1;
     }
     if (yum_checked == 0) {
-        std.debug.print("\nLAW VACUOUS  laws.yum:27  in fn is_even\n    is_even(n) == is_even(n + 2)\n  no input satisfied `given`, so nothing was checked\n", .{});
+        std.debug.print("\nLAW VACUOUS  laws.yum:28  in fn is_even\n    is_even(n) == is_even(n + 2)\n  no input satisfied `given`, so nothing was checked\n", .{});
         return error.LawVacuous;
     }
 }
 
-test "law laws.yum:28 (is_even): is_even(n * 2)" {
+test "law laws.yum:29 (is_even): is_even(n * 2)" {
     var yum_checked: usize = 0;
     const Check = struct {
         fn run(yum_n: i64) !bool {
             if (!(is_even((yum_n * 2)))) {
-                std.debug.print("\nLAW FAILED  laws.yum:28  in fn is_even\n    is_even(n * 2)\n  is false for\n", .{});
+                std.debug.print("\nLAW FAILED  laws.yum:29  in fn is_even\n    is_even(n * 2)\n  is false for\n", .{});
                 std.debug.print("      n = {d}\n", .{yum_n});
                 return error.LawFailed;
             }
@@ -246,23 +313,23 @@ test "law laws.yum:28 (is_even): is_even(n * 2)" {
     }
     // random samples (fixed seed, so failures are reproducible)
     var yum_prng = std.Random.DefaultPrng.init(0x59554d);
-    const yum_r = yum_prng.random();
+    const yum_rng = yum_prng.random();
     for (0..2000) |_| {
-        const yum_n: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
+        const yum_n: i64 = yum_law.randInt(i64, yum_rng);
         if (try Check.run(yum_n)) yum_checked += 1;
     }
     if (yum_checked == 0) {
-        std.debug.print("\nLAW VACUOUS  laws.yum:28  in fn is_even\n    is_even(n * 2)\n  no input satisfied `given`, so nothing was checked\n", .{});
+        std.debug.print("\nLAW VACUOUS  laws.yum:29  in fn is_even\n    is_even(n * 2)\n  no input satisfied `given`, so nothing was checked\n", .{});
         return error.LawVacuous;
     }
 }
 
-test "law laws.yum:29 (is_even): not is_even(n * 2 + 1)" {
+test "law laws.yum:30 (is_even): not is_even(n * 2 + 1)" {
     var yum_checked: usize = 0;
     const Check = struct {
         fn run(yum_n: i64) !bool {
             if (!(!(is_even(((yum_n * 2) + 1))))) {
-                std.debug.print("\nLAW FAILED  laws.yum:29  in fn is_even\n    not is_even(n * 2 + 1)\n  is false for\n", .{});
+                std.debug.print("\nLAW FAILED  laws.yum:30  in fn is_even\n    not is_even(n * 2 + 1)\n  is false for\n", .{});
                 std.debug.print("      n = {d}\n", .{yum_n});
                 return error.LawFailed;
             }
@@ -275,23 +342,23 @@ test "law laws.yum:29 (is_even): not is_even(n * 2 + 1)" {
     }
     // random samples (fixed seed, so failures are reproducible)
     var yum_prng = std.Random.DefaultPrng.init(0x59554d);
-    const yum_r = yum_prng.random();
+    const yum_rng = yum_prng.random();
     for (0..2000) |_| {
-        const yum_n: i64 = yum_r.intRangeAtMost(i64, -1_000_000, 1_000_000);
+        const yum_n: i64 = yum_law.randInt(i64, yum_rng);
         if (try Check.run(yum_n)) yum_checked += 1;
     }
     if (yum_checked == 0) {
-        std.debug.print("\nLAW VACUOUS  laws.yum:29  in fn is_even\n    not is_even(n * 2 + 1)\n  no input satisfied `given`, so nothing was checked\n", .{});
+        std.debug.print("\nLAW VACUOUS  laws.yum:30  in fn is_even\n    not is_even(n * 2 + 1)\n  no input satisfied `given`, so nothing was checked\n", .{});
         return error.LawVacuous;
     }
 }
 
-test "law laws.yum:34 (average): average(a, a) == a" {
+test "law laws.yum:35 (average): average(a, a) == a" {
     var yum_checked: usize = 0;
     const Check = struct {
         fn run(yum_a: f64) !bool {
             if (!((average(yum_a, yum_a) == yum_a))) {
-                std.debug.print("\nLAW FAILED  laws.yum:34  in fn average\n    average(a, a) == a\n  is false for\n", .{});
+                std.debug.print("\nLAW FAILED  laws.yum:35  in fn average\n    average(a, a) == a\n  is false for\n", .{});
                 std.debug.print("      a = {d}\n", .{yum_a});
                 return error.LawFailed;
             }
@@ -304,23 +371,23 @@ test "law laws.yum:34 (average): average(a, a) == a" {
     }
     // random samples (fixed seed, so failures are reproducible)
     var yum_prng = std.Random.DefaultPrng.init(0x59554d);
-    const yum_r = yum_prng.random();
+    const yum_rng = yum_prng.random();
     for (0..2000) |_| {
-        const yum_a: f64 = (yum_r.float(f64) - 0.5) * 2_000_000.0;
+        const yum_a: f64 = (yum_rng.float(f64) - 0.5) * 2_000_000.0;
         if (try Check.run(yum_a)) yum_checked += 1;
     }
     if (yum_checked == 0) {
-        std.debug.print("\nLAW VACUOUS  laws.yum:34  in fn average\n    average(a, a) == a\n  no input satisfied `given`, so nothing was checked\n", .{});
+        std.debug.print("\nLAW VACUOUS  laws.yum:35  in fn average\n    average(a, a) == a\n  no input satisfied `given`, so nothing was checked\n", .{});
         return error.LawVacuous;
     }
 }
 
-test "law laws.yum:35 (average): a <= b => average(a, b) >= a and average(a, b) <= b" {
+test "law laws.yum:36 (average): a <= b => average(a, b) >= a and average(a, b) <= b" {
     var yum_checked: usize = 0;
     const Check = struct {
         fn run(yum_a: f64, yum_b: f64) !bool {
             if (!((!((yum_a <= yum_b)) or (((average(yum_a, yum_b) >= yum_a) and (average(yum_a, yum_b) <= yum_b)))))) {
-                std.debug.print("\nLAW FAILED  laws.yum:35  in fn average\n    a <= b => average(a, b) >= a and average(a, b) <= b\n  is false for\n", .{});
+                std.debug.print("\nLAW FAILED  laws.yum:36  in fn average\n    a <= b => average(a, b) >= a and average(a, b) <= b\n  is false for\n", .{});
                 std.debug.print("      a = {d}\n", .{yum_a});
                 std.debug.print("      b = {d}\n", .{yum_b});
                 return error.LawFailed;
@@ -334,14 +401,73 @@ test "law laws.yum:35 (average): a <= b => average(a, b) >= a and average(a, b) 
     }}
     // random samples (fixed seed, so failures are reproducible)
     var yum_prng = std.Random.DefaultPrng.init(0x59554d);
-    const yum_r = yum_prng.random();
+    const yum_rng = yum_prng.random();
     for (0..2000) |_| {
-        const yum_a: f64 = (yum_r.float(f64) - 0.5) * 2_000_000.0;
-        const yum_b: f64 = (yum_r.float(f64) - 0.5) * 2_000_000.0;
+        const yum_a: f64 = (yum_rng.float(f64) - 0.5) * 2_000_000.0;
+        const yum_b: f64 = (yum_rng.float(f64) - 0.5) * 2_000_000.0;
         if (try Check.run(yum_a, yum_b)) yum_checked += 1;
     }
     if (yum_checked == 0) {
-        std.debug.print("\nLAW VACUOUS  laws.yum:35  in fn average\n    a <= b => average(a, b) >= a and average(a, b) <= b\n  no input satisfied `given`, so nothing was checked\n", .{});
+        std.debug.print("\nLAW VACUOUS  laws.yum:36  in fn average\n    a <= b => average(a, b) >= a and average(a, b) <= b\n  no input satisfied `given`, so nothing was checked\n", .{});
+        return error.LawVacuous;
+    }
+}
+
+test "law laws.yum:42 (halve): halve(n) <= n" {
+    var yum_checked: usize = 0;
+    const Check = struct {
+        fn run(yum_n: u8) !bool {
+            if (!((halve(yum_n) <= yum_n))) {
+                std.debug.print("\nLAW FAILED  laws.yum:42  in fn halve\n    halve(n) <= n\n  is false for\n", .{});
+                std.debug.print("      n = {d}\n", .{yum_n});
+                return error.LawFailed;
+            }
+            return true;
+        }
+    };
+    // every combination of edge values
+    for (yum_law.intsOf(u8)) |yum_n| { 
+        if (try Check.run(yum_n)) yum_checked += 1;
+    }
+    // random samples (fixed seed, so failures are reproducible)
+    var yum_prng = std.Random.DefaultPrng.init(0x59554d);
+    const yum_rng = yum_prng.random();
+    for (0..2000) |_| {
+        const yum_n: u8 = yum_law.randInt(u8, yum_rng);
+        if (try Check.run(yum_n)) yum_checked += 1;
+    }
+    if (yum_checked == 0) {
+        std.debug.print("\nLAW VACUOUS  laws.yum:42  in fn halve\n    halve(n) <= n\n  no input satisfied `given`, so nothing was checked\n", .{});
+        return error.LawVacuous;
+    }
+}
+
+test "law laws.yum:43 (halve): halve(n) * 2 == n given n % 2 == 0" {
+    var yum_checked: usize = 0;
+    const Check = struct {
+        fn run(yum_n: u8) !bool {
+            if (!((@rem(yum_n, 2) == 0))) return false;
+            if (!(((halve(yum_n) * 2) == yum_n))) {
+                std.debug.print("\nLAW FAILED  laws.yum:43  in fn halve\n    halve(n) * 2 == n given n % 2 == 0\n  is false for\n", .{});
+                std.debug.print("      n = {d}\n", .{yum_n});
+                return error.LawFailed;
+            }
+            return true;
+        }
+    };
+    // every combination of edge values
+    for (yum_law.intsOf(u8)) |yum_n| { 
+        if (try Check.run(yum_n)) yum_checked += 1;
+    }
+    // random samples (fixed seed, so failures are reproducible)
+    var yum_prng = std.Random.DefaultPrng.init(0x59554d);
+    const yum_rng = yum_prng.random();
+    for (0..2000) |_| {
+        const yum_n: u8 = yum_law.randInt(u8, yum_rng);
+        if (try Check.run(yum_n)) yum_checked += 1;
+    }
+    if (yum_checked == 0) {
+        std.debug.print("\nLAW VACUOUS  laws.yum:43  in fn halve\n    halve(n) * 2 == n given n % 2 == 0\n  no input satisfied `given`, so nothing was checked\n", .{});
         return error.LawVacuous;
     }
 }

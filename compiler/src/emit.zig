@@ -48,6 +48,7 @@ pub fn ident(name: []const u8) []const u8 {
 
 pub fn zigType(t: []const u8) []const u8 {
     if (t.len > 0 and t[0] == '!') return u.fmt("!{s}", .{zigType(t[1..])});
+    if (t.len > 1 and t[0] == '?') return u.fmt("?{s}", .{zigType(t[1..])});
     if (t.len >= 2 and t[0] == '[' and t[t.len - 1] == ']') return u.fmt("std.ArrayList({s})", .{zigType(u.trim(t[1 .. t.len - 1]))});
     if (u.eql(t, "int")) return "i64";
     if (u.eql(t, "float")) return "f64";
@@ -60,14 +61,49 @@ fn baseType(t: []const u8) []const u8 {
     return if (t.len > 0 and t[0] == '!') t[1..] else t;
 }
 
+/// `xs.len` on a list or a string (a struct field named `len` is still a field).
+fn isLen(base_type: []const u8, field: []const u8) bool {
+    return u.eql(field, "len") and (u.eql(base_type, "str") or isList(base_type));
+}
+
+/// `T` for `?T`; any other type as it is.
+fn payloadOf(t: []const u8) []const u8 {
+    return if (t.len > 1 and t[0] == '?') t[1..] else t;
+}
+
 fn isList(t: []const u8) bool {
     const b = baseType(t);
     return b.len >= 2 and b[0] == '[';
 }
 
+fn elemOf(t: []const u8) ?[]const u8 {
+    const b = baseType(t);
+    return if (b.len >= 2 and b[0] == '[' and b[b.len - 1] == ']') u.trim(b[1 .. b.len - 1]) else null;
+}
+
+fn isFloat(t: []const u8) bool {
+    return u.eql(baseType(t), "float");
+}
+
+fn isOp(op: []const u8, comptime ops: []const []const u8) bool {
+    inline for (ops) |o| if (u.eql(op, o)) return true;
+    return false;
+}
+
+/// A number the Zig compiler knows while compiling (`3`, `-2`, `2 * 8`): it
+/// takes whatever number type it meets, so it never needs a conversion.
+fn isLiteral(e: ast.Expr) bool {
+    return switch (e.kind) {
+        .int, .float => true,
+        .unary => u.eql(e.op, "-") and isLiteral(e.lhs.?.*),
+        .binary => isOp(e.op, &.{ "+", "-", "*" }) and isLiteral(e.lhs.?.*) and isLiteral(e.rhs.?.*),
+        else => false,
+    };
+}
+
 // ---- expressions ------------------------------------------------------------------
 
-const Var = struct { name: []const u8, ty: ?[]const u8, mutable: bool };
+pub const Var = struct { name: []const u8, ty: ?[]const u8, mutable: bool };
 
 pub const Cx = struct {
     file: ast.File,
@@ -78,7 +114,7 @@ pub const Cx = struct {
     /// Counter for unique labels (list literals).
     labels: u32 = 0,
 
-    fn lookup(cx: *Cx, name: []const u8) ?Var {
+    pub fn lookup(cx: *Cx, name: []const u8) ?Var {
         var i = cx.scope.items.len;
         while (i > 0) {
             i -= 1;
@@ -87,10 +123,19 @@ pub const Cx = struct {
         return null;
     }
 
-    fn isParam(cx: *Cx, name: []const u8) ?ast.Param {
+    pub fn isParam(cx: *Cx, name: []const u8) ?ast.Param {
         const f = cx.f orelse return null;
         for (f.params) |p| if (u.eql(p.name, name)) return p;
         return null;
+    }
+
+    /// The type two numbers meet in: float if one is, else the specific
+    /// integer type if one has one, else `int`.
+    pub fn meet(cx: *Cx, l: ast.Expr, r: ast.Expr) []const u8 {
+        const lt = baseType(cx.typeOf(l));
+        const rt = baseType(cx.typeOf(r));
+        if (isFloat(lt) or isFloat(rt)) return "float";
+        return ast.unify(lt, rt) orelse lt;
     }
 
     /// Static type of an expression (the checker has already verified it).
@@ -100,6 +145,7 @@ pub const Cx = struct {
             .int => return "int",
             .float => return "float",
             .boolean => return "bool",
+            .null_lit => return "null",
             .ident => {
                 if (cx.lookup(e.text)) |v| return v.ty orelse "int";
                 if (cx.isParam(e.text)) |p| return p.ty;
@@ -110,40 +156,100 @@ pub const Cx = struct {
             .field => {
                 const base = e.lhs.?.*;
                 if (base.kind == .ident) if (ast.findType(cx.file, base.text)) |td| return td.name;
+                if (isLen(cx.typeOf(base), e.op)) return "int";
                 const td = ast.findType(cx.file, baseType(cx.typeOf(base))) orelse return "int";
                 const f = td.field(e.op) orelse return "int";
                 return f.ty orelse td.name;
             },
             .struct_lit => return e.op,
-            .list => return if (e.items.len > 0) u.fmt("[{s}]", .{cx.typeOf(e.items[0])}) else "[]",
-            .index => {
-                const lt = baseType(cx.typeOf(e.lhs.?.*));
-                return if (lt.len >= 2 and lt[0] == '[') u.trim(lt[1 .. lt.len - 1]) else "int";
+            .list => {
+                if (e.items.len == 0) return "[]";
+                var el = baseType(cx.typeOf(e.items[0]));
+                for (e.items[1..]) |it| el = ast.unify(el, cx.typeOf(it)) orelse el;
+                return u.fmt("[{s}]", .{el});
             },
+            .index => return elemOf(cx.typeOf(e.lhs.?.*)) orelse "int",
             .call => {
                 const cl = e.call.?.*;
                 if (std.mem.indexOfScalar(u8, cl.name, '.')) |dot| return cl.name[0..dot];
                 if (cx.file.findFn(cl.name)) |f| return baseType(f.ret_type orelse "void");
+                if (ast.findFileBuiltin(cl.name)) |fb| return baseType(fb.ret);
+                if (u.eql(cl.name, "pop") and cl.args.len == 1) return elemOf(cx.typeOf(cl.args[0])) orelse "int";
+                if (ast.isListMutator(cl.name)) return "void";
+                if (ast.findTextBuiltin(cl.name)) |tb| return tb.ret;
+                if (u.eql(cl.name, "str")) return "str";
                 if (u.eql(cl.name, "float")) return "float";
+                if (ast.isSizedInt(cl.name)) return cl.name;
+                if (cl.args.len == 2 and (u.eql(cl.name, "min") or u.eql(cl.name, "max"))) return cx.meet(cl.args[0], cl.args[1]);
+                if (cl.args.len == 1 and u.eql(cl.name, "abs")) return baseType(cx.typeOf(cl.args[0]));
+                if (u.eql(cl.name, "print") or u.eql(cl.name, "append") or u.eql(cl.name, "assert")) return "void";
                 return "int"; // int(), len()
             },
-            .unary => return if (u.eql(e.op, "not")) "bool" else cx.typeOf(e.lhs.?.*),
+            .unary => return if (u.eql(e.op, "not")) "bool" else baseType(cx.typeOf(e.lhs.?.*)),
             .binary => {
-                if (std.mem.indexOf(u8, "+-*/%", e.op) != null and e.op.len == 1) {
-                    const l = baseType(cx.typeOf(e.lhs.?.*));
-                    const r = baseType(cx.typeOf(e.rhs.?.*));
-                    return if (u.eql(l, "float") or u.eql(r, "float")) "float" else "int";
+                if (u.eql(e.op, "orelse")) {
+                    const rt = cx.typeOf(e.rhs.?.*);
+                    return if (rt.len > 1 and rt[0] == '?') rt else payloadOf(cx.typeOf(e.lhs.?.*));
                 }
+                if (u.eql(e.op, "+") and u.eql(baseType(cx.typeOf(e.lhs.?.*)), "str")) return "str";
+                if (isOp(e.op, &.{ "+", "-", "*", "/", "%", "&", "^" })) return cx.meet(e.lhs.?.*, e.rhs.?.*);
+                if (isOp(e.op, &.{ "<<", ">>" })) return baseType(cx.typeOf(e.lhs.?.*));
                 return "bool";
             },
         }
     }
 
+    /// `e` where its value is kept (a variable, a field, a list item): a list
+    /// that belongs to another variable is copied, so the two never share
+    /// their items. Lists are values, like everything else in Yum.
+    pub fn stored(cx: *Cx, e: ast.Expr, want_type: []const u8) []const u8 {
+        const z = cx.exprAs(e, want_type);
+        if (!isList(want_type) or (e.kind != .ident and e.kind != .field and e.kind != .index)) return z;
+        return u.fmt("({s}.clone(std.heap.page_allocator) catch @panic(\"out of memory\"))", .{z});
+    }
+
+    /// `e` as the value a function returns: a local list is handed over as it
+    /// is, any other list is copied.
+    pub fn returned(cx: *Cx, e: ast.Expr, want_type: []const u8) []const u8 {
+        if (e.kind == .ident and cx.lookup(e.text) != null and cx.isParam(e.text) == null) return cx.exprAs(e, want_type);
+        return cx.stored(e, want_type);
+    }
+
+    /// `e` as Zig where a `want` is expected: an integer of another size is
+    /// converted (`int` adapts to the specific type it meets), and a list
+    /// literal gets the item type that is wanted.
+    pub fn exprAs(cx: *Cx, e: ast.Expr, want_type: []const u8) []const u8 {
+        // a `?T` is filled like a T
+        const want = payloadOf(baseType(want_type));
+        if (e.kind == .list) return cx.listLit(e, elemOf(want));
+        if (ast.isInt(want) and !isLiteral(e)) {
+            const got = baseType(cx.typeOf(e));
+            if (ast.isInt(got) and !u.eql(zigType(got), zigType(want))) {
+                return u.fmt("@as({s}, @intCast({s}))", .{ zigType(want), cx.expr(e) });
+            }
+        }
+        return cx.expr(e);
+    }
+
+    /// A list literal allocates; lists live as long as the program.
+    fn listLit(cx: *Cx, e: ast.Expr, want_elem: ?[]const u8) []const u8 {
+        if (e.items.len == 0) return ".empty";
+        const el = want_elem orelse elemOf(cx.typeOf(e)).?;
+        cx.labels += 1;
+        const n = cx.labels;
+        const elem = zigType(el);
+        var s: u.Str = .empty;
+        u.putf(&s, "yum_list{d}: {{ var yum_l{d}: std.ArrayList({s}) = .empty; yum_l{d}.appendSlice(std.heap.page_allocator, &[_]{s}{{", .{ n, n, elem, n, elem });
+        for (e.items, 0..) |it, i| u.putf(&s, "{s} {s}", .{ if (i > 0) "," else "", cx.stored(it, el) });
+        u.putf(&s, " }}) catch @panic(\"out of memory\"); break :yum_list{d} yum_l{d}; }}", .{ n, n });
+        return s.items;
+    }
+
     pub fn expr(cx: *Cx, e: ast.Expr) []const u8 {
         switch (e.kind) {
-            .string, .int, .float, .boolean => return e.text,
+            .string, .int, .float, .boolean, .null_lit => return e.text,
             .ident => {
-                if (cx.lookup(e.text) == null) if (cx.isParam(e.text) != null) return u.fmt("{s}{s}", .{ cx.param_prefix, ident(e.text) });
+                if (cx.lookup(e.text) == null) if (cx.isParam(e.text) != null) return if (cx.param_prefix.len > 0) u.fmt("{s}{s}", .{ cx.param_prefix, e.text }) else ident(e.text);
                 return ident(e.text);
             },
             .field => {
@@ -152,26 +258,25 @@ pub const Cx = struct {
                     if (td.kind == .@"union") return u.fmt("{s}{{ .{s} = {{}} }}", .{ td.name, ident(e.op) });
                     return u.fmt("{s}.{s}", .{ td.name, ident(e.op) });
                 };
+                if (isLen(cx.typeOf(base), e.op)) {
+                    // `xs.len`: the length of a list or a string, as an `int`
+                    const inner = cx.expr(base);
+                    return if (isList(cx.typeOf(base))) u.fmt("@as(i64, @intCast({s}.items.len))", .{inner}) else u.fmt("@as(i64, @intCast({s}.len))", .{inner});
+                }
                 return u.fmt("{s}.{s}", .{ cx.expr(base), ident(e.op) });
             },
             .struct_lit => {
+                const td = ast.findType(cx.file, e.op);
                 var s: u.Str = .empty;
                 u.putf(&s, "{s}{{", .{e.op});
-                for (e.fields, 0..) |f, i| u.putf(&s, "{s} .{s} = {s}", .{ if (i > 0) "," else "", ident(f.name), cx.expr(f.value) });
+                for (e.fields, 0..) |f, i| {
+                    const ft = if (td) |t| (if (t.field(f.name)) |fd| fd.ty else null) else null;
+                    u.putf(&s, "{s} .{s} = {s}", .{ if (i > 0) "," else "", ident(f.name), if (ft) |t| cx.stored(f.value, t) else cx.expr(f.value) });
+                }
                 u.put(&s, if (e.fields.len > 0) " }" else "}");
                 return s.items;
             },
-            .list => {
-                if (e.items.len == 0) return ".empty";
-                // a list literal allocates; lists live as long as the program
-                cx.labels += 1;
-                const elem = zigType(baseType(cx.typeOf(e.items[0])));
-                var s: u.Str = .empty;
-                u.putf(&s, "yum_list{d}: {{ var yum_l{d}: std.ArrayList({s}) = .empty; yum_l{d}.appendSlice(std.heap.page_allocator, &[_]{s}{{", .{ cx.labels, cx.labels, elem, cx.labels, elem });
-                for (e.items, 0..) |it, i| u.putf(&s, "{s} {s}", .{ if (i > 0) "," else "", cx.expr(it) });
-                u.putf(&s, " }}) catch @panic(\"out of memory\"); break :yum_list{d} yum_l{d}; }}", .{ cx.labels, cx.labels });
-                return s.items;
-            },
+            .list => return cx.listLit(e, null),
             .index => return u.fmt("{s}.items[@intCast({s})]", .{ cx.expr(e.lhs.?.*), cx.expr(e.rhs.?.*) }),
             .call => return cx.call(e.call.?.*),
             .unary => {
@@ -179,17 +284,42 @@ pub const Cx = struct {
                 return if (u.eql(e.op, "not")) u.fmt("!({s})", .{z}) else u.fmt("-({s})", .{z});
             },
             .binary => {
-                const l = cx.expr(e.lhs.?.*);
-                const r = cx.expr(e.rhs.?.*);
                 const op = e.op;
-                if (u.eql(op, "=>")) return u.fmt("(!({s}) or ({s}))", .{ l, r });
-                if (u.eql(op, "and") or u.eql(op, "or")) return u.fmt("({s} {s} {s})", .{ l, op, r });
-                const lt = baseType(cx.typeOf(e.lhs.?.*));
+                const le = e.lhs.?.*;
+                const re = e.rhs.?.*;
+                if (u.eql(op, "=>")) return u.fmt("(!({s}) or ({s}))", .{ cx.expr(le), cx.expr(re) });
+                if (u.eql(op, "orelse")) return u.fmt("({s} orelse {s})", .{ cx.expr(le), cx.exprAs(re, payloadOf(cx.typeOf(le))) });
+                if (u.eql(op, "and") or u.eql(op, "or")) return u.fmt("({s} {s} {s})", .{ cx.expr(le), op, cx.expr(re) });
+                const lt = baseType(cx.typeOf(le));
                 if (u.eql(lt, "str") and (u.eql(op, "==") or u.eql(op, "!="))) {
-                    const eq = u.fmt("std.mem.eql(u8, {s}, {s})", .{ l, r });
+                    const eq = u.fmt("std.mem.eql(u8, {s}, {s})", .{ cx.expr(le), cx.expr(re) });
                     return if (u.eql(op, "!=")) u.fmt("!{s}", .{eq}) else eq;
                 }
-                const float = u.eql(lt, "float") or u.eql(baseType(cx.typeOf(e.rhs.?.*)), "float");
+                if (u.eql(lt, "str") and u.eql(op, "+")) return u.fmt("yum_str.concat({s}, {s})", .{ cx.expr(le), cx.expr(re) });
+                if (isOp(op, &.{ "<<", ">>" })) {
+                    return u.fmt("std.math.{s}({s}, {s}, {s})", .{ if (op[0] == '<') "shl" else "shr", zigType(lt), cx.expr(le), cx.expr(re) });
+                }
+                // comparing integers of different types needs no conversion, and
+                // must not fail on a value the other type can't hold (-1 < a u32)
+                if (isOp(op, &.{ "==", "!=", "<", "<=", ">", ">=" }) and ast.isInt(lt) and !isLiteral(le) and !isLiteral(re)) {
+                    const rt = baseType(cx.typeOf(re));
+                    if (ast.isInt(rt) and !u.eql(zigType(lt), zigType(rt))) {
+                        const how = if (u.eql(op, "==")) "eq" else if (u.eql(op, "!=")) "neq" else if (u.eql(op, "<")) "lt" else if (u.eql(op, "<=")) "lte" else if (u.eql(op, ">")) "gt" else "gte";
+                        return u.fmt("std.math.compare({s}, .{s}, {s})", .{ cx.expr(le), how, cx.expr(re) });
+                    }
+                }
+                // both sides as the type they meet in
+                var l = cx.expr(le);
+                var r = cx.expr(re);
+                var float = false;
+                if (ast.isInt(lt) or isFloat(lt)) {
+                    const m = cx.meet(le, re);
+                    float = isFloat(m);
+                    l = cx.exprAs(le, m);
+                    r = cx.exprAs(re, m);
+                }
+                // two float constants: worked out as f64, as at run time (0.1 + 0.2 is 0.30000000000000004)
+                if (float and isLiteral(le) and isLiteral(re)) l = u.fmt("@as(f64, {s})", .{l});
                 if (u.eql(op, "/") and !float) return u.fmt("@divTrunc({s}, {s})", .{ l, r });
                 if (u.eql(op, "%")) return u.fmt("@rem({s}, {s})", .{ l, r });
                 return u.fmt("({s} {s} {s})", .{ l, op, r });
@@ -211,7 +341,11 @@ pub const Cx = struct {
             if (u.eql(t, "str")) {
                 u.put(&fmt_s, "{s}");
                 u.put(&args, z);
-            } else if (u.eql(t, "int") or u.eql(t, "float")) {
+            } else if (isFloat(t)) {
+                // as an f64: a constant like `0.1 + 0.2` would print with all the digits of a comptime float
+                u.put(&fmt_s, "{d}");
+                u.putf(&args, "@as(f64, {s})", .{z});
+            } else if (ast.isInt(t)) {
                 u.put(&fmt_s, "{d}");
                 u.put(&args, z);
             } else if (u.eql(t, "bool")) {
@@ -225,27 +359,114 @@ pub const Cx = struct {
         return u.fmt("std.debug.print(\"{s}\\n\", .{{{s}{s}{s}}})", .{ fmt_s.items, if (args.items.len > 0) " " else "", args.items, if (args.items.len > 0) " " else "" });
     }
 
+    /// Builtin functions with one or two arguments, or null.
+    fn builtin(cx: *Cx, c: ast.Call) ?[]const u8 {
+        const name = c.name;
+        if (c.args.len == 2) {
+            if (u.eql(name, "append")) {
+                const el = elemOf(cx.typeOf(c.args[0]));
+                return u.fmt("{s}.append(std.heap.page_allocator, {s}) catch @panic(\"out of memory\")", .{ cx.expr(c.args[0]), if (el) |t| cx.stored(c.args[1], t) else cx.expr(c.args[1]) });
+            }
+            if (u.eql(name, "min") or u.eql(name, "max")) {
+                const m = cx.meet(c.args[0], c.args[1]);
+                return u.fmt("@as({s}, @{s}({s}, {s}))", .{ zigType(m), name, cx.exprAs(c.args[0], m), cx.exprAs(c.args[1], m) });
+            }
+            return null;
+        }
+        if (c.args.len != 1) return null;
+        const arg = c.args[0];
+        const a = cx.expr(arg);
+        const at = baseType(cx.typeOf(arg));
+        if (u.eql(name, "float")) return if (isFloat(at)) u.fmt("@as(f64, {s})", .{a}) else if (isLiteral(arg)) u.fmt("@as(f64, {s})", .{a}) else u.fmt("@as(f64, @floatFromInt({s}))", .{a});
+        if (u.eql(name, "int") or ast.isSizedInt(name)) {
+            const zt = zigType(name);
+            if (isFloat(at)) return u.fmt("@as({s}, @intFromFloat({s}))", .{ zt, a });
+            if (isLiteral(arg) or u.eql(zigType(at), zt)) return u.fmt("@as({s}, {s})", .{ zt, a });
+            return u.fmt("@as({s}, @intCast({s}))", .{ zt, a });
+        }
+        if (u.eql(name, "len")) return if (isList(cx.typeOf(arg))) u.fmt("@as(i64, @intCast({s}.items.len))", .{a}) else u.fmt("@as(i64, @intCast({s}.len))", .{a});
+        if (u.eql(name, "abs")) {
+            if (isFloat(at)) return u.fmt("@abs(@as(f64, {s}))", .{a});
+            // @abs of a signed integer gives the unsigned type: convert it back
+            return u.fmt("@as({s}, @intCast(@abs(@as({s}, {s}))))", .{ zigType(at), zigType(at), a });
+        }
+        if (u.eql(name, "assert")) {
+            return u.fmt("if (!({s})) @panic(\"assert failed on line {d}: {s}\")", .{ a, c.line, escape(arg.text) });
+        }
+        return null;
+    }
+
     fn call(cx: *Cx, c: ast.Call) []const u8 {
         if (std.mem.indexOfScalar(u8, c.name, '.')) |dot| {
-            return u.fmt("{s}{{ .{s} = {s} }}", .{ c.name[0..dot], ident(c.name[dot + 1 ..]), cx.expr(c.args[0]) });
+            const tname = c.name[0..dot];
+            const vname = c.name[dot + 1 ..];
+            const payload = if (ast.findType(cx.file, tname)) |td| (if (td.field(vname)) |v| v.ty else null) else null;
+            return u.fmt("{s}{{ .{s} = {s} }}", .{ tname, ident(vname), if (payload) |t| cx.stored(c.args[0], t) else cx.expr(c.args[0]) });
         }
         const callee = cx.file.findFn(c.name);
-        if (callee == null and u.eql(c.name, "print")) return cx.printCall(c);
-        if (callee == null and u.eql(c.name, "append") and c.args.len == 2) {
-            return u.fmt("{s}.append(std.heap.page_allocator, {s}) catch @panic(\"out of memory\")", .{ cx.expr(c.args[0]), cx.expr(c.args[1]) });
-        }
-        if (callee == null and c.args.len == 1) {
-            const a = cx.expr(c.args[0]);
-            if (u.eql(c.name, "float")) return if (u.eql(baseType(cx.typeOf(c.args[0])), "float")) a else u.fmt("@as(f64, @floatFromInt({s}))", .{a});
-            if (u.eql(c.name, "int")) return if (u.eql(baseType(cx.typeOf(c.args[0])), "int")) a else u.fmt("@as(i64, @intFromFloat({s}))", .{a});
-            if (u.eql(c.name, "len")) return if (isList(cx.typeOf(c.args[0]))) u.fmt("@as(i64, @intCast({s}.items.len))", .{a}) else u.fmt("@as(i64, @intCast({s}.len))", .{a});
+        if (callee == null) {
+            if (u.eql(c.name, "print")) return cx.printCall(c);
+            if (cx.builtin(c)) |z| return z;
+            if (ast.isListMutator(c.name) and !u.eql(c.name, "append") and c.args.len > 0) {
+                const l = cx.expr(c.args[0]);
+                const el = elemOf(cx.typeOf(c.args[0])) orelse "int";
+                const T = zigType(el);
+                if (u.eql(c.name, "remove") and c.args.len == 2) return u.fmt("_ = {s}.orderedRemove(@intCast({s}))", .{ l, cx.expr(c.args[1]) });
+                if (u.eql(c.name, "insert") and c.args.len == 3) return u.fmt("{s}.insert(std.heap.page_allocator, @intCast({s}), {s}) catch @panic(\"out of memory\")", .{ l, cx.expr(c.args[1]), cx.stored(c.args[2], el) });
+                if (u.eql(c.name, "pop")) return u.fmt("({s}.pop() orelse @panic(\"pop from an empty list\"))", .{l});
+                if (u.eql(c.name, "clear")) return u.fmt("{s}.clearRetainingCapacity()", .{l});
+                if (u.eql(c.name, "reverse")) return u.fmt("std.mem.reverse({s}, {s}.items)", .{ T, l });
+                if (u.eql(c.name, "sort")) {
+                    if (u.eql(el, "str")) return u.fmt("std.mem.sort([]const u8, {s}.items, {{}}, yum_str.less)", .{l});
+                    return u.fmt("std.mem.sort({s}, {s}.items, {{}}, std.sort.asc({s}))", .{ T, l, T });
+                }
+            }
+            if ((u.eql(c.name, "contains") or u.eql(c.name, "find")) and c.args.len == 2 and isList(cx.typeOf(c.args[0]))) {
+                const el = elemOf(cx.typeOf(c.args[0])) orelse "int";
+                return u.fmt("yum_str.{s}({s}, {s}.items, {s})", .{ if (u.eql(c.name, "find")) "index" else "has", zigType(el), cx.expr(c.args[0]), cx.exprAs(c.args[1], el) });
+            }
+            if (ast.findTextBuiltin(c.name)) |tb| {
+                var s: u.Str = .empty;
+                u.putf(&s, "yum_str.{s}(", .{tb.name});
+                for (c.args, 0..) |a, i| u.putf(&s, "{s}{s}", .{ if (i > 0) ", " else "", if (i < tb.params.len) cx.exprAs(a, tb.params[i]) else cx.expr(a) });
+                u.put(&s, ")");
+                return s.items;
+            }
+            if (u.eql(c.name, "str") and c.args.len == 1) {
+                // what `print` shows for the value
+                const t = baseType(cx.typeOf(c.args[0]));
+                const z = cx.expr(c.args[0]);
+                if (u.eql(t, "str")) return z;
+                if (ast.isInt(t)) return u.fmt("yum_str.int({s})", .{z});
+                if (isFloat(t)) return u.fmt("yum_str.float({s})", .{z});
+                if (u.eql(t, "bool")) return u.fmt("(if ({s}) \"true\" else \"false\")", .{z});
+                return u.fmt("@tagName({s})", .{z});
+            }
+            if (ast.findFileBuiltin(c.name)) |fb| {
+                // compiled helpers in the `builtins` section; open_file and open_folder share one
+                const helper = if (u.startsWith(fb.name, "open_")) "open" else fb.name;
+                // a value that can fail is wrapped: `(try yum_fs.list_folder(p)).items`
+                const wrap = fb.ret[0] == '!' and !u.eql(fb.ret, "!void");
+                var s: u.Str = .empty;
+                u.putf(&s, "{s}{s}yum_fs.{s}(", .{ if (wrap) "(" else "", if (fb.ret[0] == '!') "try " else "", helper });
+                for (c.args, 0..) |a, i| u.putf(&s, "{s}{s}", .{ if (i > 0) ", " else "", cx.exprAs(a, "str") });
+                u.put(&s, if (wrap) "))" else ")");
+                return s.items;
+            }
         }
         var s: u.Str = .empty;
         const rt = if (callee) |f| f.ret_type orelse "" else "";
-        if (rt.len > 0 and rt[0] == '!') u.put(&s, "try ");
+        const fails = rt.len > 0 and rt[0] == '!';
+        // a value that can fail is wrapped, so `(try load()).items` and `(try f()) + 1` parse
+        const wrap = fails and !u.eql(rt, "!void") and !u.eql(rt, "!never");
+        if (wrap) u.put(&s, "(");
+        if (fails) u.put(&s, "try ");
         u.putf(&s, "{s}(", .{ident(c.name)});
-        for (c.args, 0..) |a, i| u.putf(&s, "{s}{s}", .{ if (i > 0) ", " else "", cx.expr(a) });
-        u.put(&s, ")");
+        for (c.args, 0..) |a, i| {
+            const want = if (callee) |f| (if (i < f.params.len) f.params[i].ty else null) else null;
+            u.putf(&s, "{s}{s}", .{ if (i > 0) ", " else "", if (want) |t| cx.exprAs(a, t) else cx.expr(a) });
+        }
+        u.put(&s, if (wrap) "))" else ")");
         return s.items;
     }
 };
@@ -256,17 +477,226 @@ pub const Cx = struct {
 pub fn typesSection(cfg: Config, file: ast.File) []const u8 {
     if (file.types.len + file.consts.len + file.lets.len == 0) return "";
     const cp = cfg.comment();
+    return u.fmt("{s} yum:begin types\n{s} Compiled by yumc from the declarations in {s}, not by the AI.\n{s}{s} yum:end types", .{ cp, cp, file.path, typesBody(file, null), cp });
+}
+
+/// The Zig behind the file builtins (`read_file`, ...), keyed by helper name.
+const fs_helpers = [_]struct { name: []const u8, code: []const u8 }{
+    .{ .name = "read_file", .code =
+    \\    pub fn read_file(yum_path: []const u8) ![]const u8 {
+    \\        return std.Io.Dir.cwd().readFileAlloc(yum_io(), yum_path, yum_gpa, .unlimited);
+    \\    }
+    },
+    .{ .name = "write_file", .code =
+    \\    pub fn write_file(yum_path: []const u8, yum_text: []const u8) !void {
+    \\        try std.Io.Dir.cwd().writeFile(yum_io(), .{ .sub_path = yum_path, .data = yum_text });
+    \\    }
+    },
+    .{ .name = "append_file", .code =
+    \\    pub fn append_file(yum_path: []const u8, yum_text: []const u8) !void {
+    \\        const yum_f = try std.Io.Dir.cwd().createFile(yum_io(), yum_path, .{ .truncate = false });
+    \\        defer yum_f.close(yum_io());
+    \\        try yum_f.writePositionalAll(yum_io(), yum_text, try yum_f.length(yum_io()));
+    \\    }
+    },
+    .{ .name = "delete_file", .code =
+    \\    pub fn delete_file(yum_path: []const u8) !void {
+    \\        try std.Io.Dir.cwd().deleteFile(yum_io(), yum_path);
+    \\    }
+    },
+    .{ .name = "file_exists", .code =
+    \\    pub fn file_exists(yum_path: []const u8) bool {
+    \\        std.Io.Dir.cwd().access(yum_io(), yum_path, .{}) catch return false;
+    \\        return true;
+    \\    }
+    },
+    .{ .name = "list_folder", .code =
+    \\    /// Names of the entries, sorted.
+    \\    pub fn list_folder(yum_path: []const u8) !std.ArrayList([]const u8) {
+    \\        var yum_dir = try std.Io.Dir.cwd().openDir(yum_io(), yum_path, .{ .iterate = true });
+    \\        defer yum_dir.close(yum_io());
+    \\        var yum_names: std.ArrayList([]const u8) = .empty;
+    \\        var yum_it = yum_dir.iterate();
+    \\        while (try yum_it.next(yum_io())) |yum_entry| try yum_names.append(yum_gpa, try yum_gpa.dupe(u8, yum_entry.name));
+    \\        std.mem.sort([]const u8, yum_names.items, {}, struct {
+    \\            fn yum_lt(_: void, yum_a: []const u8, yum_b: []const u8) bool {
+    \\                return std.mem.lessThan(u8, yum_a, yum_b);
+    \\            }
+    \\        }.yum_lt);
+    \\        return yum_names;
+    \\    }
+    },
+    .{ .name = "make_folder", .code =
+    \\    /// Also makes the folders above it; fine if it exists.
+    \\    pub fn make_folder(yum_path: []const u8) !void {
+    \\        try std.Io.Dir.cwd().createDirPath(yum_io(), yum_path);
+    \\    }
+    },
+    .{ .name = "delete_folder", .code =
+    \\    /// With everything in it.
+    \\    pub fn delete_folder(yum_path: []const u8) !void {
+    \\        try std.Io.Dir.cwd().deleteTree(yum_io(), yum_path);
+    \\    }
+    },
+    .{ .name = "open", .code =
+    \\    /// open_file / open_folder: show it in the system's default app.
+    \\    pub fn open(yum_path: []const u8) !void {
+    \\        const yum_argv: []const []const u8 = switch (@import("builtin").os.tag) {
+    \\            .windows => &.{ "explorer.exe", yum_path },
+    \\            .macos => &.{ "open", yum_path },
+    \\            else => &.{ "xdg-open", yum_path },
+    \\        };
+    \\        var yum_child = try std.process.spawn(yum_io(), .{ .argv = yum_argv, .stdout = .ignore, .stderr = .ignore });
+    \\        _ = try yum_child.wait(yum_io());
+    \\    }
+    },
+};
+
+/// The compiler-owned `builtins` section: the helpers that `code` (the
+/// The Zig behind the text builtins (SPEC.md 5.4f).
+const str_helpers =
+    \\const yum_str = struct {
+    \\    const yum_a = std.heap.c_allocator;
+    \\    fn yum_oom() noreturn {
+    \\        @panic("out of memory");
+    \\    }
+    \\    pub fn concat(yum_x: []const u8, yum_y: []const u8) []const u8 {
+    \\        return std.mem.concat(yum_a, u8, &.{ yum_x, yum_y }) catch yum_oom();
+    \\    }
+    \\    pub fn int(yum_x: anytype) []const u8 {
+    \\        return std.fmt.allocPrint(yum_a, "{d}", .{yum_x}) catch yum_oom();
+    \\    }
+    \\    pub fn float(yum_x: f64) []const u8 {
+    \\        return std.fmt.allocPrint(yum_a, "{d}", .{yum_x}) catch yum_oom();
+    \\    }
+    \\    pub fn contains(yum_s: []const u8, yum_part: []const u8) bool {
+    \\        return std.mem.indexOf(u8, yum_s, yum_part) != null;
+    \\    }
+    \\    pub fn starts_with(yum_s: []const u8, yum_part: []const u8) bool {
+    \\        return std.mem.startsWith(u8, yum_s, yum_part);
+    \\    }
+    \\    pub fn ends_with(yum_s: []const u8, yum_part: []const u8) bool {
+    \\        return std.mem.endsWith(u8, yum_s, yum_part);
+    \\    }
+    \\    pub fn find(yum_s: []const u8, yum_part: []const u8) ?i64 {
+    \\        return if (std.mem.indexOf(u8, yum_s, yum_part)) |yum_i| @intCast(yum_i) else null;
+    \\    }
+    \\    pub fn slice(yum_s: []const u8, yum_from: i64, yum_to: i64) []const u8 {
+    \\        const yum_n: i64 = @intCast(yum_s.len);
+    \\        const yum_lo: i64 = @max(0, @min(yum_from, yum_n));
+    \\        const yum_hi: i64 = @max(yum_lo, @min(yum_to, yum_n));
+    \\        return yum_s[@intCast(yum_lo)..@intCast(yum_hi)];
+    \\    }
+    \\    pub fn split(yum_s: []const u8, yum_sep: []const u8) std.ArrayList([]const u8) {
+    \\        var yum_out: std.ArrayList([]const u8) = .empty;
+    \\        if (yum_sep.len == 0) {
+    \\            yum_out.append(yum_a, yum_s) catch yum_oom();
+    \\            return yum_out;
+    \\        }
+    \\        var yum_it = std.mem.splitSequence(u8, yum_s, yum_sep);
+    \\        while (yum_it.next()) |yum_p| yum_out.append(yum_a, yum_p) catch yum_oom();
+    \\        return yum_out;
+    \\    }
+    \\    pub fn join(yum_parts: std.ArrayList([]const u8), yum_sep: []const u8) []const u8 {
+    \\        return std.mem.join(yum_a, yum_sep, yum_parts.items) catch yum_oom();
+    \\    }
+    \\    pub fn trim(yum_s: []const u8) []const u8 {
+    \\        return std.mem.trim(u8, yum_s, " \t\r\n");
+    \\    }
+    \\    pub fn upper(yum_s: []const u8) []const u8 {
+    \\        const yum_o = yum_a.alloc(u8, yum_s.len) catch yum_oom();
+    \\        for (yum_s, 0..) |yum_ch, yum_i| yum_o[yum_i] = std.ascii.toUpper(yum_ch);
+    \\        return yum_o;
+    \\    }
+    \\    pub fn lower(yum_s: []const u8) []const u8 {
+    \\        const yum_o = yum_a.alloc(u8, yum_s.len) catch yum_oom();
+    \\        for (yum_s, 0..) |yum_ch, yum_i| yum_o[yum_i] = std.ascii.toLower(yum_ch);
+    \\        return yum_o;
+    \\    }
+    \\    pub fn replace(yum_s: []const u8, yum_old: []const u8, yum_new: []const u8) []const u8 {
+    \\        if (yum_old.len == 0) return yum_s;
+    \\        return std.mem.replaceOwned(u8, yum_a, yum_s, yum_old, yum_new) catch yum_oom();
+    \\    }
+    \\    pub fn repeat(yum_s: []const u8, yum_n: i64) []const u8 {
+    \\        if (yum_n <= 0 or yum_s.len == 0) return "";
+    \\        const yum_count: usize = @intCast(yum_n);
+    \\        const yum_o = yum_a.alloc(u8, yum_s.len * yum_count) catch yum_oom();
+    \\        for (0..yum_count) |yum_i| @memcpy(yum_o[yum_i * yum_s.len ..][0..yum_s.len], yum_s);
+    \\        return yum_o;
+    \\    }
+    \\    pub fn less(_: void, yum_x: []const u8, yum_y: []const u8) bool {
+    \\        return std.mem.lessThan(u8, yum_x, yum_y);
+    \\    }
+    \\    pub fn index(comptime T: type, yum_items: []const T, yum_v: T) ?i64 {
+    \\        for (yum_items, 0..) |yum_it, yum_i| {
+    \\            if (if (T == []const u8) std.mem.eql(u8, yum_it, yum_v) else yum_it == yum_v) return @intCast(yum_i);
+    \\        }
+    \\        return null;
+    \\    }
+    \\    pub fn has(comptime T: type, yum_items: []const T, yum_v: T) bool {
+    \\        return index(T, yum_items, yum_v) != null;
+    \\    }
+    \\    pub fn to_int(yum_s: []const u8) ?i64 {
+    \\        if (std.mem.indexOfScalar(u8, yum_s, '_') != null) return null;
+    \\        return std.fmt.parseInt(i64, yum_s, 10) catch null;
+    \\    }
+    \\    pub fn to_float(yum_s: []const u8) ?f64 {
+    \\        if (yum_s.len == 0 or std.mem.indexOfScalar(u8, yum_s, '_') != null or std.ascii.isWhitespace(yum_s[0])) return null;
+    \\        return std.fmt.parseFloat(f64, yum_s) catch null;
+    \\    }
+    \\};
+    \\
+;
+
+/// compiled functions) calls as `yum_fs.NAME(`, or "" if it calls none.
+pub fn builtinsSection(cfg: Config, code: []const u8) []const u8 {
+    var body: u.Str = .empty;
+    for (fs_helpers) |h| {
+        if (std.mem.indexOf(u8, code, u.fmt("yum_fs.{s}(", .{h.name})) == null) continue;
+        u.putf(&body, "\n{s}\n", .{h.code});
+    }
+    const helpers: []const u8 = u.fmt("{s}{s}", .{ if (std.mem.indexOf(u8, code, "yum_c.") != null) c_helpers else "", if (std.mem.indexOf(u8, code, "yum_str.") != null) str_helpers else "" });
+    if (body.items.len == 0 and helpers.len == 0) return "";
+    if (body.items.len == 0) return u.fmt("{s} yum:begin builtins\n{s} Compiled by yumc for the builtins and calls to and from C, not by the AI.\n{s}{s} yum:end builtins", .{ cfg.comment(), cfg.comment(), helpers, cfg.comment() });
+    const cp = cfg.comment();
+    return u.fmt(
+        \\{s} yum:begin builtins
+        \\{s} Compiled by yumc for the builtins, not by the AI.
+        \\{s}const yum_fs = struct {{
+        \\    const yum_gpa = std.heap.page_allocator;
+        \\    var yum_threaded: ?std.Io.Threaded = null;
+        \\    fn yum_io() std.Io {{
+        \\        if (yum_threaded == null) {{
+        \\            // the environment, so that a spawned `xdg-open` finds the desktop
+        \\            const yum_env: std.process.Environ = if (@import("builtin").os.tag == .windows) .{{ .block = .global }} else .{{ .block = .{{ .slice = std.mem.span(std.c.environ) }} }};
+        \\            yum_threaded = std.Io.Threaded.init(yum_gpa, .{{ .environ = yum_env }});
+        \\        }}
+        \\        return yum_threaded.?.io();
+        \\    }}
+        \\{s}}};
+        \\{s} yum:end builtins
+    , .{ cp, cp, helpers, body.items, cp });
+}
+
+/// The compiled constants, types and globals. With `keep`, only the types it
+/// marks (same order as `file.types`): the AI prompt shows just the types in
+/// reach of the holes it is asked to fill.
+pub fn typesBody(file: ast.File, keep: ?[]const bool) []const u8 {
     var cx: Cx = .{ .file = file };
     var s: u.Str = .empty;
-    u.putf(&s, "{s} yum:begin types\n{s} Compiled by yumc from the declarations in {s}, not by the AI.\n", .{ cp, cp, file.path });
-    for (file.consts) |k| u.putf(&s, "pub const {s}: {s} = {s};\n", .{ ident(k.name), zigType(k.ty), cx.expr(k.value) });
-    for (file.types) |td| {
-        if (td.kind == .@"opaque") continue; // defined by the AI in the prelude
+    for (file.consts) |k| u.putf(&s, "pub const {s}: {s} = {s};\n", .{ ident(k.name), zigType(k.ty), cx.exprAs(k.value, k.ty) });
+    for (file.types, 0..) |td, ti| {
+        if (td.kind == .@"opaque") {
+            // `extern type Name`: a pointer (maybe NULL) to C's type of that name; others are defined by the AI in the prelude
+            if (td.is_extern and (keep == null or keep.?[ti])) u.putf(&s, "pub const {s} = ?*c.{s};\n", .{ td.name, td.name });
+            continue;
+        }
+        if (keep) |k| if (!k[ti]) continue;
         u.put(&s, "\n");
         switch (td.kind) {
             .@"opaque" => unreachable,
-            .@"struct" => u.putf(&s, "pub const {s} = struct {{\n", .{td.name}),
-            .@"enum" => u.putf(&s, "pub const {s} = enum {{\n", .{td.name}),
+            .@"struct" => u.putf(&s, "pub const {s} = {s}struct {{\n", .{ td.name, if (lib_mode and ast.cStruct(file, td)) "extern " else "" }),
+            .@"enum" => u.putf(&s, "pub const {s} = enum{s} {{\n", .{ td.name, if (lib_mode) "(c_int)" else "" }),
             .@"union" => u.putf(&s, "pub const {s} = union(enum) {{\n", .{td.name}),
         }
         for (td.fields) |f| {
@@ -275,8 +705,10 @@ pub fn typesSection(cfg: Config, file: ast.File) []const u8 {
                 .@"struct" => {
                     u.putf(&s, "    {s}: {s}", .{ ident(f.name), zigType(f.ty.?) });
                     if (f.default) |d| {
-                        u.putf(&s, " = {s}", .{cx.expr(d)});
-                    } else if (isList(f.ty.?)) u.put(&s, " = .empty");
+                        u.putf(&s, " = {s}", .{cx.exprAs(d, f.ty.?)});
+                    } else if (isList(f.ty.?)) {
+                        u.put(&s, " = .empty");
+                    } else if (f.ty.?[0] == '?') u.put(&s, " = null");
                     u.put(&s, ",\n");
                 },
                 .@"enum" => u.putf(&s, "    {s},\n", .{ident(f.name)}),
@@ -289,17 +721,17 @@ pub fn typesSection(cfg: Config, file: ast.File) []const u8 {
     if (file.lets.len > 0) u.put(&s, "\n");
     for (file.lets) |l| {
         if (l.desc) |d| u.putf(&s, "/// {s}\n", .{d});
-        const init = if (l.value) |v| cx.expr(v) else zeroValue(file, l.ty, 0);
+        const init = if (l.value) |v| cx.exprAs(v, l.ty) else zeroValue(file, l.ty, 0);
         u.putf(&s, "pub var {s}: {s} = {s};\n", .{ ident(l.name), zigType(l.ty), init });
     }
-    u.putf(&s, "{s} yum:end types", .{cp});
     return s.items;
 }
 
 /// The starting value of a global without `= value`.
 fn zeroValue(file: ast.File, t: []const u8, depth: usize) []const u8 {
     if (isList(t)) return ".empty";
-    if (u.eql(t, "int") or u.eql(t, "float")) return "0";
+    if (t.len > 0 and t[0] == '?') return "null";
+    if (ast.isInt(t) or u.eql(t, "float")) return "0";
     if (u.eql(t, "bool")) return "false";
     if (u.eql(t, "str")) return "\"\"";
     const td = ast.findType(file, t) orelse return "undefined";
@@ -316,7 +748,7 @@ fn zeroValue(file: ast.File, t: []const u8, depth: usize) []const u8 {
             u.putf(&s, "{s}{{", .{td.name});
             var any = false;
             for (td.fields) |f| {
-                if (f.default != null or isList(f.ty.?)) continue;
+                if (f.default != null or isList(f.ty.?) or f.ty.?[0] == '?') continue;
                 u.putf(&s, "{s} .{s} = {s}", .{ if (any) "," else "", ident(f.name), zeroValue(file, f.ty.?, depth + 1) });
                 any = true;
             }
@@ -365,10 +797,17 @@ const Emitter = struct {
     out: u.Str = .empty,
     holes: std.ArrayList(Hole) = .empty,
     laws_out: u.Str = .empty,
+    /// Yum line of the statement being compiled; its first line of code gets
+    /// a `// L<n>` tag, which `yumc run` uses to say where a crash happened.
+    mark: u32 = 0,
 
     fn line(em: *Emitter, depth: usize, text: []const u8) void {
         for (0..depth) |_| u.put(&em.out, "    ");
         u.put(&em.out, text);
+        if (em.mark != 0 and text.len > 0 and !u.startsWith(text, "//")) {
+            u.putf(&em.out, " // L{d}", .{em.mark});
+            em.mark = 0;
+        }
         u.put(&em.out, "\n");
     }
 
@@ -378,16 +817,50 @@ const Emitter = struct {
         return &em.holes.items[em.holes.items.len - 1];
     }
 
+    /// A call alone on a line that gives the function's result.
+    fn returnsHere(em: *Emitter, s: ast.Stmt) bool {
+        return s == .call and ast.callIsReturn(em.cx.file, em.cx.f.?, s.call);
+    }
+
     fn block(em: *Emitter, stmts: []const ast.Stmt, depth: usize) void {
         const mark = em.cx.scope.items.len;
         defer em.cx.scope.shrinkRetainingCapacity(mark);
-        for (stmts) |s| {
-            em.stmt(s, depth);
-            if (s == .ret or s == .@"break" or s == .@"continue") break; // the rest can never run (W105)
+        for (stmts, 0..) |s, i| {
+            if (s == .bind) em.bind(s.bind, stmts[i + 1 ..], depth) else em.stmt(s, depth);
+            if (s == .ret or s == .@"break" or s == .@"continue" or em.returnsHere(s)) break; // the rest can never run (W105)
+        }
+    }
+
+    fn returnValue(em: *Emitter, v: ast.Expr, depth: usize) void {
+        const rt = em.cx.f.?.ret_type orelse "void";
+        em.line(depth, u.fmt("return {s};", .{em.cx.returned(v, rt)}));
+    }
+
+    /// `cond`, or a hole for a prose condition, between `open` and `close`.
+    fn condLines(em: *Emitter, cond: ast.Cond, src_line: u32, depth: usize, open: []const u8, close: []const u8) void {
+        switch (cond) {
+            .expr => |e| em.line(depth, u.fmt("{s}{s}{s}", .{ open, em.cx.expr(e), close })),
+            .prose => |text| {
+                const h = em.newHole(.cond, text, src_line);
+                em.line(depth, open);
+                em.line(depth + 1, u.fmt("// yum:fill {s}", .{h.id}));
+                em.line(depth, close);
+            },
         }
     }
 
     fn stmt(em: *Emitter, s: ast.Stmt, depth: usize) void {
+        em.mark = switch (s) {
+            .bind => |b| b.line,
+            .assign => |a| a.line,
+            .call => |c| c.line,
+            .ret => |r| r.line,
+            .@"if" => |f| f.line,
+            .@"while" => |w| w.line,
+            .@"for" => |f| f.line,
+            .match => |m| m.line,
+            else => 0,
+        };
         switch (s) {
             .intent => |it| {
                 if (it.has_block) {
@@ -405,41 +878,59 @@ const Emitter = struct {
                     em.line(depth, u.fmt("// yum:fill {s}", .{h.id}));
                 }
             },
+            .hint => |h| em.line(depth, u.fmt("// § {s}", .{h.text})),
             .explicit => |e| {
                 em.line(depth, u.fmt("// yum:L{d} explicit", .{e.line}));
                 for (dedent(e.raw)) |l| em.line(if (l.len > 0) depth else 0, l);
             },
             .ret => |r| {
-                if (r.value) |v| em.line(depth, u.fmt("return {s};", .{em.cx.expr(v)})) else em.line(depth, "return;");
+                if (r.value) |v| em.returnValue(v, depth) else em.line(depth, "return;");
             },
-            .call => |c| em.line(depth, u.fmt("{s};", .{em.cx.call(c)})),
+            .call => |c| {
+                if (em.returnsHere(s)) {
+                    const cp = u.gpa.create(ast.Call) catch u.oom();
+                    cp.* = c;
+                    em.returnValue(.{ .kind = .call, .text = c.name, .call = cp }, depth);
+                } else em.line(depth, u.fmt("{s};", .{em.cx.call(c)}));
+            },
             .attr => |a| em.line(depth, u.fmt("// ~ {s}: {s}", .{ a.key, a.value })),
             .law => |l| if (l.expr == null) {
                 const h = em.newHole(.law, u.trim(l.text[1..]), l.line);
                 u.putf(&em.laws_out, "\ntest \"law {s}:{d} ({s}): {s}\" {{\n    // yum:fill {s}\n}}\n", .{ em.cx.file.path, l.line, em.cx.f.?.name, escape(h.text), h.id });
+            } else {
+                // a checked property of this function; yumc tests it (laws.zig)
+                em.line(depth, u.fmt("// law: {s}", .{l.text}));
             },
-            .bind => |b| em.bind(b, depth),
+            .bind => |b| em.bind(b, &.{}, depth),
             .assign => |a| {
+                const tt = baseType(em.cx.typeOf(a.target));
                 const t = em.cx.expr(a.target);
-                const v = em.cx.expr(a.value);
-                const int = u.eql(baseType(em.cx.typeOf(a.target)), "int");
-                if (u.eql(a.op, "/=") and int) {
+                const v = em.cx.stored(a.value, tt);
+                if (u.eql(a.op, "/=") and ast.isInt(tt)) {
                     em.line(depth, u.fmt("{s} = @divTrunc({s}, {s});", .{ t, t, v }));
                 } else if (u.eql(a.op, "%=")) {
                     em.line(depth, u.fmt("{s} = @rem({s}, {s});", .{ t, t, v }));
                 } else em.line(depth, u.fmt("{s} {s} {s};", .{ t, a.op, v }));
             },
-            .@"if" => |f| em.ifStmt(f, depth, false),
+            .@"if" => |f| {
+                if (f.unless) |un| {
+                    // `} unless cond`: the whole `if` is skipped when it holds
+                    em.condLines(un, f.line, depth, "if (!(", ")) {");
+                    em.ifStmt(f, depth + 1, false);
+                    em.line(depth, "}");
+                } else em.ifStmt(f, depth, false);
+            },
             .@"while" => |w| {
-                switch (w.cond) {
-                    .expr => |e| em.line(depth, u.fmt("while ({s}) {{", .{em.cx.expr(e)})),
-                    .prose => |text| {
-                        const h = em.newHole(.cond, text, w.line);
-                        em.line(depth, "while (");
-                        em.line(depth + 1, u.fmt("// yum:fill {s}", .{h.id}));
-                        em.line(depth, ") {");
-                    },
-                }
+                const scope_mark = em.cx.scope.items.len;
+                defer em.cx.scope.shrinkRetainingCapacity(scope_mark);
+                if (w.bind) |name| {
+                    const cap = u.fmt("yum_some{d}", .{w.line});
+                    em.condLines(w.cond, w.line, depth, "while (", u.fmt(") |{s}| {{", .{cap}));
+                    em.line(depth + 1, u.fmt("const {s} = {s};", .{ ident(name), cap }));
+                    em.line(depth + 1, u.fmt("_ = &{s};", .{ident(name)}));
+                    const ct = em.cx.typeOf(w.cond.expr);
+                    u.append(Var, &em.cx.scope, .{ .name = name, .ty = payloadOf(if (ct.len > 0 and ct[0] == '!') ct[1..] else ct), .mutable = false });
+                } else em.condLines(w.cond, w.line, depth, "while (", ") {");
                 em.block(w.body, depth + 1);
                 em.line(depth, "}");
             },
@@ -469,46 +960,44 @@ const Emitter = struct {
         }
     }
 
-    fn bind(em: *Emitter, b: ast.Bind, depth: usize) void {
-        const v = em.cx.expr(b.value);
+    /// A declaration. `rest` is the code that can see the new name: whether it
+    /// changes there decides between `const` and `var`.
+    fn bind(em: *Emitter, b: ast.Bind, rest: []const ast.Stmt, depth: usize) void {
         if (b.isDiscard()) {
-            em.line(depth, u.fmt("_ = {s};", .{v}));
+            em.line(depth, u.fmt("_ = {s};", .{em.cx.expr(b.value)}));
             return;
         }
-        // assignment to an existing var or a global let
-        if (!b.mutable and b.ty == null) {
-            if (em.cx.lookup(b.name)) |prev| if (prev.mutable) {
-                em.line(depth, u.fmt("{s} = {s};", .{ ident(b.name), v }));
-                return;
-            };
-            if (em.cx.lookup(b.name) == null and em.cx.file.findLet(b.name) != null) {
-                em.line(depth, u.fmt("{s} = {s};", .{ ident(b.name), v }));
-                return;
-            }
-        }
-        const ty = b.ty orelse em.cx.typeOf(b.value);
-        u.append(Var, &em.cx.scope, .{ .name = b.name, .ty = ty, .mutable = b.mutable });
-        em.line(depth, u.fmt("{s} {s}: {s} = {s};", .{ if (b.mutable) "var" else "const", ident(b.name), zigType(baseType(ty)), v }));
+        const ty = baseType(b.ty orelse em.cx.typeOf(b.value));
+        const v = em.cx.stored(b.value, ty);
+        const mut: ast.Mut = if (b.is_const) .never else ast.mutability(rest, b.name);
+        u.append(Var, &em.cx.scope, .{ .name = b.name, .ty = ty, .mutable = mut != .never });
+        em.line(depth, u.fmt("{s} {s}: {s} = {s};", .{ if (mut == .never) "const" else "var", ident(b.name), zigType(ty), v }));
+        // only prose mentions it: it may or may not change it
+        if (mut == .prose) em.line(depth, u.fmt("_ = &{s};", .{ident(b.name)}));
     }
 
     fn forStmt(em: *Emitter, f: ast.For, depth: usize) void {
         const mark = em.cx.scope.items.len;
         defer em.cx.scope.shrinkRetainingCapacity(mark);
-        if (f.range_end) |end| {
-            // lo..hi, hi excluded and computed once
+        const iter_type = baseType(em.cx.typeOf(f.iter));
+        if (f.range_end != null or ast.isInt(iter_type)) {
+            // lo..hi (or 0..n), the end excluded and computed once
+            const zero: ast.Expr = .{ .kind = .int, .text = "0" };
+            const lo = if (f.range_end != null) f.iter else zero;
+            const hi = f.range_end orelse f.iter;
+            const t = ast.unify(baseType(em.cx.typeOf(lo)), baseType(em.cx.typeOf(hi))) orelse "int";
             const v = if (u.eql(f.name, "_")) u.fmt("yum_i{d}", .{f.line}) else ident(f.name);
             em.line(depth, "{");
-            em.line(depth + 1, u.fmt("const yum_end{d}: i64 = {s};", .{ f.line, em.cx.expr(end) }));
-            em.line(depth + 1, u.fmt("var {s}: i64 = {s};", .{ v, em.cx.expr(f.iter) }));
+            em.line(depth + 1, u.fmt("const yum_end{d}: {s} = {s};", .{ f.line, zigType(t), em.cx.exprAs(hi, t) }));
+            em.line(depth + 1, u.fmt("var {s}: {s} = {s};", .{ v, zigType(t), em.cx.exprAs(lo, t) }));
             em.line(depth + 1, u.fmt("while ({s} < yum_end{d}) : ({s} += 1) {{", .{ v, f.line, v }));
-            if (!u.eql(f.name, "_")) u.append(Var, &em.cx.scope, .{ .name = f.name, .ty = "int", .mutable = false });
+            if (!u.eql(f.name, "_")) u.append(Var, &em.cx.scope, .{ .name = f.name, .ty = t, .mutable = false });
             em.block(f.body, depth + 2);
             em.line(depth + 1, "}");
             em.line(depth, "}");
             return;
         }
-        const lt = baseType(em.cx.typeOf(f.iter));
-        const elem = if (lt.len >= 2) u.trim(lt[1 .. lt.len - 1]) else "int";
+        const elem = elemOf(iter_type) orelse "int";
         if (!u.eql(f.name, "_")) u.append(Var, &em.cx.scope, .{ .name = f.name, .ty = elem, .mutable = false });
         em.line(depth, u.fmt("for ({s}.items) |{s}| {{", .{ em.cx.expr(f.iter), if (u.eql(f.name, "_")) "_" else ident(f.name) }));
         em.block(f.body, depth + 1);
@@ -516,17 +1005,18 @@ const Emitter = struct {
     }
 
     fn ifStmt(em: *Emitter, f: ast.If, depth: usize, chained: bool) void {
-        const head = if (chained) "} else if (" else "if (";
-        switch (f.cond) {
-            .expr => |e| em.line(depth, u.fmt("{s}{s}) {{", .{ head, em.cx.expr(e) })),
-            .prose => |text| {
-                const h = em.newHole(.cond, text, f.line);
-                em.line(depth, head);
-                em.line(depth + 1, u.fmt("// yum:fill {s}", .{h.id}));
-                em.line(depth, ") {");
-            },
-        }
+        const scope_mark = em.cx.scope.items.len;
+        if (f.bind) |name| {
+            // `if name := maybe {`: Zig's own capture, under a name that is always used
+            const cap = u.fmt("yum_some{d}", .{f.line});
+            em.condLines(f.cond, f.line, depth, if (chained) "} else if (" else "if (", u.fmt(") |{s}| {{", .{cap}));
+            em.line(depth + 1, u.fmt("const {s} = {s};", .{ ident(name), cap }));
+            em.line(depth + 1, u.fmt("_ = &{s};", .{ident(name)}));
+            const ct = em.cx.typeOf(f.cond.expr);
+            u.append(Var, &em.cx.scope, .{ .name = name, .ty = payloadOf(if (ct.len > 0 and ct[0] == '!') ct[1..] else ct), .mutable = false });
+        } else em.condLines(f.cond, f.line, depth, if (chained) "} else if (" else "if (", ") {");
         em.block(f.then, depth + 1);
+        em.cx.scope.shrinkRetainingCapacity(scope_mark);
         if (f.else_body) |eb| {
             if (eb.len == 1 and eb[0] == .@"if" and eb[0].@"if".chained) {
                 em.ifStmt(eb[0].@"if", depth, true);
@@ -539,7 +1029,7 @@ const Emitter = struct {
     }
 };
 
-fn escape(s: []const u8) []const u8 {
+pub fn escape(s: []const u8) []const u8 {
     var out: u.Str = .empty;
     for (s) |ch| switch (ch) {
         '"' => u.put(&out, "\\\""),
@@ -550,7 +1040,7 @@ fn escape(s: []const u8) []const u8 {
 }
 
 /// Lines of an explicit block with their common indentation removed.
-fn dedent(raw: []const u8) []const []const u8 {
+pub fn dedent(raw: []const u8) []const []const u8 {
     var lines: std.ArrayList([]const u8) = .empty;
     for (u.splitLines(raw)) |l| u.append([]const u8, &lines, u.trimRight(l));
     while (lines.items.len > 0 and lines.items[0].len == 0) _ = lines.orderedRemove(0);
@@ -569,8 +1059,15 @@ fn dedent(raw: []const u8) []const []const u8 {
     return lines.items;
 }
 
+/// Does `f` read the command line? (`main(args)`)
+pub fn takesArgs(f: ast.Fn) bool {
+    return u.eql(f.name, "main") and f.params.len == 1;
+}
+
 pub fn signature(file: ast.File, f: ast.Fn) []const u8 {
     _ = file;
+    // the system calls main: it gets the process, and yumc makes `args` from that
+    if (takesArgs(f)) return u.fmt("pub fn main(yum_init: std.process.Init) {s}", .{zigType(f.ret_type orelse "void")});
     var s: u.Str = .empty;
     u.putf(&s, "pub fn {s}(", .{ident(f.name)});
     for (f.params, 0..) |p, i| u.putf(&s, "{s}{s}: {s}", .{ if (i > 0) ", " else "", ident(p.name), zigType(p.ty) });
@@ -584,10 +1081,225 @@ pub fn compileFn(file: ast.File, f: ast.Fn, filler: []const []const u8) Compiled
     for (f.params) |p| u.append(Var, &em.cx.scope, .{ .name = p.name, .ty = p.ty, .mutable = false });
     em.line(0, u.fmt("// yum:L{d}", .{f.line}));
     em.line(0, u.fmt("{s} {{", .{signature(file, f)}));
+    if (f.is_extern) {
+        externBody(&em, file, f);
+        em.line(0, "}");
+        return .{ .skeleton = em.out.items, .holes = &.{} };
+    }
+    if (takesArgs(f)) {
+        // the arguments after the program's own name, as a Yum list of strings (one line:
+        // the prompt shows it as `const args: ... = …;`)
+        em.line(1, u.fmt("const {s}: std.ArrayList([]const u8) = yum_args: {{ var yum_a: std.ArrayList([]const u8) = .empty; " ++
+            "const yum_raw = yum_init.minimal.args.toSlice(std.heap.page_allocator) catch @panic(\"out of memory\"); " ++
+            "for (yum_raw[@min(1, yum_raw.len)..]) |yum_arg| yum_a.append(std.heap.page_allocator, yum_arg) catch @panic(\"out of memory\"); " ++
+            "break :yum_args yum_a; }};", .{ident(f.params[0].name)}));
+    }
     em.block(f.body, 1);
     em.line(0, "}");
     u.put(&em.out, em.laws_out.items);
     return .{ .skeleton = em.out.items, .holes = em.holes.items };
+}
+
+// ---- C: `extern` functions, and the exports and header of a library -----------------
+
+/// `kind = lib`: structs and enums that can cross to C get C's layout.
+pub var lib_mode: bool = false;
+
+/// The body of an `extern` function: a call of the C function (module `c`,
+/// translated from the headers in .yumconfig) with each value converted to
+/// whatever type the header really uses. Zig works those types out, so
+/// `extern int f(int n)` fits a C `int`, `long` or `size_t` alike.
+fn externBody(em: *Emitter, file: ast.File, f: ast.Fn) void {
+    var call: u.Str = .empty;
+    u.putf(&call, "c.{s}(", .{f.name});
+    for (f.params, 0..) |p, i| {
+        const name = ident(p.name);
+        const arg = switch (ast.cKind(file, p.ty) orelse .handle) {
+            .int => u.fmt("@intCast({s})", .{name}),
+            .float => u.fmt("@floatCast({s})", .{name}),
+            .str => u.fmt("yum_c.str({s})", .{name}),
+            .@"enum" => u.fmt("@intCast(@intFromEnum({s}))", .{name}),
+            .bool, .handle, .@"struct", .void => name,
+        };
+        u.putf(&call, "{s}{s}", .{ if (i > 0) ", " else "", arg });
+    }
+    u.put(&call, ")");
+    const rt = f.ret_type orelse "void";
+    const k = ast.cKind(file, rt) orelse .void;
+    em.line(1, switch (k) {
+        .void => u.fmt("{s};", .{call.items}),
+        .int => u.fmt("return @intCast({s});", .{call.items}),
+        .float => u.fmt("return @floatCast({s});", .{call.items}),
+        .bool => u.fmt("return yum_c.truth({s});", .{call.items}),
+        .str => u.fmt("return yum_c.text({s});", .{call.items}),
+        .@"enum" => u.fmt("return @enumFromInt({s});", .{call.items}),
+        .handle, .@"struct" => u.fmt("return {s};", .{call.items}),
+    });
+}
+
+/// Helpers behind `extern` functions and exports.
+const c_helpers =
+    \\const yum_c = struct {
+    \\    /// A Yum str as a C string (a copy that ends in 0).
+    \\    fn str(yum_s: []const u8) [*:0]const u8 {
+    \\        const yum_z = std.heap.page_allocator.allocSentinel(u8, yum_s.len, 0) catch @panic("out of memory");
+    \\        @memcpy(yum_z, yum_s);
+    \\        return yum_z.ptr;
+    \\    }
+    \\    /// A C string as a Yum str ("" for NULL).
+    \\    fn text(yum_p: anytype) []const u8 {
+    \\        const yum_q: ?[*:0]const u8 = @ptrCast(yum_p);
+    \\        return if (yum_q) |yum_z| std.mem.span(yum_z) else "";
+    \\    }
+    \\    /// C's idea of true: a bool, or a number that isn't 0.
+    \\    fn truth(yum_v: anytype) bool {
+    \\        return if (@TypeOf(yum_v) == bool) yum_v else yum_v != 0;
+    \\    }
+    \\};
+    \\
+;
+
+/// Why `f` is not part of a library's C interface, or null if it is.
+pub fn notExported(file: ast.File, f: ast.Fn) ?[]const u8 {
+    if (f.is_extern) return "";
+    if (u.eql(f.name, "main")) return "";
+    for (f.params) |p| {
+        const k = ast.cKind(file, p.ty);
+        if (k == null or k.? == .void) return u.fmt("`{s} {s}` has no C form", .{ p.ty, p.name });
+    }
+    const rt = f.ret_type orelse return null;
+    if (u.eql(rt, "!void") or u.eql(rt, "never")) return null;
+    if (ast.cKind(file, rt) == null) return u.fmt("returns `{s}`, which has no C form", .{rt});
+    return null;
+}
+
+/// The Zig type a value has in an exported function's signature.
+fn exportType(file: ast.File, t: []const u8) []const u8 {
+    return switch (ast.cKind(file, t) orelse .void) {
+        .str => "[*:0]const u8",
+        else => zigType(t),
+    };
+}
+
+/// The compiler-owned `exports` section of a library: one C-callable wrapper
+/// per function that can cross, exported under its name (after `prefix`).
+pub fn exportsSection(cfg: Config, file: ast.File) []const u8 {
+    if (cfg.kind != .lib) return "";
+    var s: u.Str = .empty;
+    var names: u.Str = .empty;
+    for (file.fns) |f| {
+        if (notExported(file, f) != null) continue;
+        const rt = f.ret_type orelse "void";
+        const fails = u.eql(rt, "!void");
+        u.putf(&s, "fn yum_export_{s}(", .{f.name});
+        var args: u.Str = .empty;
+        for (f.params, 0..) |p, i| {
+            const sep = if (i > 0) ", " else "";
+            u.putf(&s, "{s}{s}: {s}", .{ sep, ident(p.name), exportType(file, p.ty) });
+            u.putf(&args, "{s}{s}", .{ sep, if (ast.cKind(file, p.ty).? == .str) u.fmt("std.mem.span({s})", .{ident(p.name)}) else ident(p.name) });
+        }
+        u.putf(&s, ") callconv(.c) {s} {{\n", .{if (fails) "bool" else if (u.eql(rt, "never")) "noreturn" else exportType(file, rt)});
+        const call = u.fmt("{s}({s})", .{ ident(f.name), args.items });
+        if (fails) {
+            // a function that can fail tells C whether it worked
+            u.putf(&s, "    {s} catch return false;\n    return true;\n", .{call});
+        } else if (u.eql(rt, "void") or u.eql(rt, "never")) {
+            u.putf(&s, "    {s};\n", .{call});
+        } else if (ast.cKind(file, rt).? == .str) {
+            u.putf(&s, "    return yum_c.str({s});\n", .{call});
+        } else u.putf(&s, "    return {s};\n", .{call});
+        u.put(&s, "}\n");
+        u.putf(&names, "    @export(&yum_export_{s}, .{{ .name = \"{s}{s}\" }});\n", .{ f.name, cfg.prefix, f.name });
+    }
+    if (names.items.len == 0) return "";
+    const cp = cfg.comment();
+    return u.fmt("{s} yum:begin exports\n{s} Compiled by yumc: what C calls (see the generated .h), not by the AI.\n{s}comptime {{\n{s}}}\n{s} yum:end exports", .{ cp, cp, s.items, names.items, cp });
+}
+
+fn cTypeName(cfg: Config, file: ast.File, t: []const u8) []const u8 {
+    const k = ast.cKind(file, t) orelse return "void";
+    return switch (k) {
+        .void => "void",
+        .float => "double",
+        .bool => "bool",
+        .str => "const char *",
+        .int => if (u.eql(t, "int")) "int64_t" else u.fmt("{s}int{s}_t", .{ if (t[0] == 'u') "u" else "", t[1..] }),
+        // a handle is the C type of that name, from your own header
+        .handle => u.fmt("{s} *", .{t}),
+        .@"enum", .@"struct" => u.fmt("{s}{s}", .{ cfg.prefix, t }),
+    };
+}
+
+fn cDecl(ty: []const u8, name: []const u8) []const u8 {
+    return if (u.endsWith(ty, "*")) u.fmt("{s}{s}", .{ ty, name }) else u.fmt("{s} {s}", .{ ty, name });
+}
+
+/// The C header of a library: its enums, the structs that cross, and a
+/// prototype for every exported function.
+pub fn cHeader(cfg: Config, file: ast.File, lib_name: []const u8) []const u8 {
+    var guard: u.Str = .empty;
+    for (lib_name) |ch| guard.append(u.gpa, if (std.ascii.isAlphanumeric(ch)) std.ascii.toUpper(ch) else '_') catch u.oom();
+    var s: u.Str = .empty;
+    u.putf(&s,
+        \\/* Generated by yumc from {s} (kind = lib). Do not edit: change the Yum source. */
+        \\#ifndef YUM_{s}_H
+        \\#define YUM_{s}_H
+        \\
+        \\#include <stdbool.h>
+        \\#include <stdint.h>
+        \\
+    , .{ file.path, guard.items, guard.items });
+    for (cfg.c_headers) |h| u.putf(&s, "#include \"{s}\"\n", .{h});
+    u.put(&s, "\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n");
+
+    for (file.types) |td| {
+        if (td.kind != .@"enum") continue;
+        u.putf(&s, "\ntypedef enum {{\n", .{});
+        for (td.fields) |f| u.putf(&s, "    {s}{s}_{s},\n", .{ cfg.prefix, td.name, f.name });
+        u.putf(&s, "}} {s}{s};\n", .{ cfg.prefix, td.name });
+    }
+    // a struct after the structs it holds
+    const done = u.gpa.alloc(bool, file.types.len) catch u.oom();
+    @memset(done, false);
+    var progress = true;
+    while (progress) {
+        progress = false;
+        for (file.types, 0..) |td, i| {
+            if (done[i] or td.kind != .@"struct" or !ast.cStruct(file, td)) continue;
+            var ready = true;
+            for (td.fields) |f| for (file.types, 0..) |o, j| {
+                if (o.kind == .@"struct" and u.eql(o.name, f.ty.?) and !done[j]) ready = false;
+            };
+            if (!ready) continue;
+            done[i] = true;
+            progress = true;
+            u.put(&s, "\ntypedef struct {\n");
+            for (td.fields) |f| {
+                u.putf(&s, "    {s};", .{cDecl(cTypeName(cfg, file, f.ty.?), f.name)});
+                if (f.desc) |d| u.putf(&s, " /* {s} */", .{d});
+                u.put(&s, "\n");
+            }
+            u.putf(&s, "}} {s}{s};\n", .{ cfg.prefix, td.name });
+        }
+    }
+
+    u.put(&s, "\n");
+    var skipped: u.Str = .empty;
+    for (file.fns) |f| {
+        if (notExported(file, f)) |why| {
+            if (why.len > 0) u.putf(&skipped, " * {s}: {s}\n", .{ f.name, why });
+            continue;
+        }
+        const rt = f.ret_type orelse "void";
+        const ret = if (u.eql(rt, "!void")) "bool" else if (u.eql(rt, "never")) "void" else cTypeName(cfg, file, rt);
+        var params: u.Str = .empty;
+        for (f.params, 0..) |p, i| u.putf(&params, "{s}{s}", .{ if (i > 0) ", " else "", cDecl(cTypeName(cfg, file, p.ty), p.name) });
+        if (u.eql(rt, "!void")) u.put(&s, "/* false if it failed */\n");
+        u.putf(&s, "{s}({s});\n", .{ cDecl(ret, u.fmt("{s}{s}", .{ cfg.prefix, f.name })), if (f.params.len == 0) "void" else params.items });
+    }
+    if (skipped.items.len > 0) u.putf(&s, "\n/* Not callable from C (only from Yum):\n{s} */\n", .{skipped.items});
+    u.putf(&s, "\n#ifdef __cplusplus\n}}\n#endif\n\n#endif /* YUM_{s}_H */\n", .{guard.items});
+    return s.items;
 }
 
 // ---- filling holes ------------------------------------------------------------------
@@ -717,18 +1429,19 @@ test "compile a function" {
     const parser = @import("parser.zig");
     const src =
         \\struct Player {
-        \\    name: str
-        \\    hp: int = 100
+        \\    str name
+        \\    int hp = 100
         \\}
         \\enum Mood { calm, angry }
-        \\fn hurt(p: Player, amount: int) -> Player {
-        \\    var q = p
-        \\    q.hp -= amount
+        \\Player hurt(Player p, u8 amount) {
+        \\    q := p;
+        \\    fixed := 2;
+        \\    q.hp -= amount * fixed;
         \\    | play a sound
         \\    if q.hp < 0 {
-        \\        q.hp = 0
+        \\        q.hp = 0;
         \\    }
-        \\    < q
+        \\    q;
         \\}
     ;
     var d: ast.Diags = .{};
@@ -737,12 +1450,59 @@ test "compile a function" {
     const c = compileFn(file, file.fns[0], &.{});
     try std.testing.expectEqual(@as(usize, 1), c.holes.len);
     try std.testing.expect(std.mem.indexOf(u8, c.skeleton, "var q: Player = p;") != null);
-    try std.testing.expect(std.mem.indexOf(u8, c.skeleton, "q.hp -= amount;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, c.skeleton, "const fixed: i64 = 2;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, c.skeleton, "q.hp -= @as(i64, @intCast((amount * @as(u8, @intCast(fixed)))));") != null);
     try std.testing.expect(std.mem.indexOf(u8, c.skeleton, "// yum:fill hurt.1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, c.skeleton, "return q;") != null);
     c.holes[0].code = "std.debug.print(\"ouch\\n\", .{});";
     const filled = try fill(c.skeleton, c.holes);
-    try std.testing.expect(std.mem.indexOf(u8, filled, "// yum:hole L9 play a sound") != null);
+    try std.testing.expect(std.mem.indexOf(u8, filled, "// yum:hole L10 play a sound") != null);
     const old = extractHoles(filled);
     try std.testing.expectEqual(@as(usize, 1), old.len);
     try std.testing.expectEqualStrings("play a sound", old[0].key);
+}
+
+test "main(args)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    u.gpa = arena.allocator();
+    const T = std.testing;
+    const parser = @import("parser.zig");
+    const check = @import("check.zig");
+    var d: ast.Diags = .{};
+    const file = parser.parse("t.yum", "main(args) {\n    print(len(args));\n}\n", &d);
+    check.resolve(file, .{}, &d);
+    try T.expectEqual(@as(usize, 0), d.list.items.len);
+    // the untyped parameter of main is the command line
+    try T.expectEqualStrings("[str]", file.fns[0].params[0].ty);
+    const c = compileFn(file, file.fns[0], &.{});
+    try T.expect(std.mem.indexOf(u8, c.skeleton, "pub fn main(yum_init: std.process.Init) void {") != null);
+    try T.expect(std.mem.indexOf(u8, c.skeleton, "const args: std.ArrayList([]const u8) = yum_args:") != null);
+
+    // any other shape of main is an error
+    var d2: ast.Diags = .{};
+    const bad = parser.parse("t.yum", "main(int n) {\n    print(n);\n}\n", &d2);
+    check.resolve(bad, .{}, &d2);
+    check.check(bad, .{}, &d2);
+    var found = false;
+    for (d2.list.items) |it| {
+        if (u.eql(it.code, "E035")) found = true;
+    }
+    try T.expect(found);
+}
+
+/// `line` without the `// L<n>` tag of its Yum line (see `Emitter.mark`).
+pub fn stripMark(line: []const u8) []const u8 {
+    const at = std.mem.lastIndexOf(u8, line, " // L") orelse return line;
+    const digits = line[at + " // L".len ..];
+    if (digits.len == 0) return line;
+    for (digits) |ch| if (!std.ascii.isDigit(ch)) return line;
+    return line[0..at];
+}
+
+/// The Yum line a line of generated code came from: the tag on it, or 0.
+pub fn markOf(line: []const u8) u32 {
+    const stripped = stripMark(line);
+    if (stripped.len == line.len) return 0;
+    return std.fmt.parseInt(u32, line[stripped.len + " // L".len ..], 10) catch 0;
 }
