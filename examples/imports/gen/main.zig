@@ -27,26 +27,26 @@ pub const Shape = union(enum) {
 
 // yum:begin fn main
 // yum:compiled
-// yum:L7
+// yum:L9
 pub fn main() void {
-    const shapes: std.ArrayList(Shape) = yum_list1: { var yum_l1: std.ArrayList(Shape) = .empty; yum_l1.appendSlice(std.heap.page_allocator, &[_]Shape{ Shape{ .rect = Rect{ .w = 3, .h = 4 } }, Shape{ .circle = 2.0 }, Shape{ .rect = Rect{ .w = 50, .h = 50 } } }) catch @panic("out of memory"); break :yum_list1 yum_l1; };
-    for (shapes.items) |s| {
-        std.debug.print("{s} {d}\n", .{ "area:", @as(f64, area(s)) });
+    const all: std.ArrayList(Shape) = yum_list1: { var yum_l1: std.ArrayList(Shape) = .empty; yum_l1.appendSlice(std.heap.page_allocator, &[_]Shape{ Shape{ .rect = Rect{ .w = 3, .h = 4 } }, Shape{ .circle = 2.0 }, Shape{ .rect = Rect{ .w = 50, .h = 50 } } }) catch @panic("out of memory"); break :yum_list1 yum_l1; };
+    for (all.items) |s| { // L11
+        std.debug.print("{s} {d}\n", .{ "area:", @as(f64, area(s)) }); // L12
     }
-    std.debug.print("{s} {d}\n", .{ "clamp(15, 0, 10) =", clamp(15, 0, 10) });
+    std.debug.print("{s} {d}\n", .{ "clamp(15, 0, 10) =", clamp(15, 0, 10) }); // L14
 }
 // yum:end fn main
 
 // yum:begin fn area
 // yum:compiled
-// yum:L27
+// yum:L29
 pub fn area(s: Shape) f64 {
-    switch (s) {
+    switch (s) { // L30
         .rect => |r| {
-            return @as(f64, @floatFromInt(clamp((r.w * r.h), 0, MAX_AREA)));
+            return @as(f64, @floatFromInt(clamp((r.w * r.h), 0, MAX_AREA))); // L32
         },
         .circle => |radius| {
-            return ((PI * radius) * radius);
+            return ((PI * radius) * radius); // L35
         },
     }
 }
@@ -54,16 +54,16 @@ pub fn area(s: Shape) f64 {
 
 // yum:begin fn clamp
 // yum:compiled
-// yum:L40
+// yum:L42
 pub fn clamp(x: i64, lo: i64, hi: i64) i64 {
     // law: clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi
-    if ((x < lo)) {
-        return lo;
+    if ((x < lo)) { // L44
+        return lo; // L45
     }
-    if ((x > hi)) {
-        return hi;
+    if ((x > hi)) { // L47
+        return hi; // L48
     }
-    return x;
+    return x; // L50
 }
 // yum:end fn clamp
 
@@ -92,13 +92,13 @@ const yum_law = struct {
     const strs = [_][]const u8{ "", "a", "A", "hello", "Hei verden", " leading", "trailing ", "\xc3\x86\xc3\x98\xc3\x85 \xc3\xa6\xc3\xb8\xc3\xa5", "line\nbreak", "a somewhat longer string with several words in it" };
 };
 
-test "law main.yum:41 (clamp): clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi" {
+test "law main.yum:43 (clamp): clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi" {
     var yum_checked: usize = 0;
     const Check = struct {
         fn run(yum_x: i64, yum_lo: i64, yum_hi: i64) !bool {
             if (!((yum_lo <= yum_hi))) return false;
             if (!(((clamp(yum_x, yum_lo, yum_hi) >= yum_lo) and (clamp(yum_x, yum_lo, yum_hi) <= yum_hi)))) {
-                std.debug.print("\nLAW FAILED  main.yum:41  in fn clamp\n    clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\n  is false for\n", .{});
+                std.debug.print("\nLAW FAILED  main.yum:43  in fn clamp\n    clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\n  is false for\n", .{});
                 std.debug.print("      x = {d}\n", .{yum_x});
                 std.debug.print("      lo = {d}\n", .{yum_lo});
                 std.debug.print("      hi = {d}\n", .{yum_hi});
@@ -121,7 +121,7 @@ test "law main.yum:41 (clamp): clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi
         if (try Check.run(yum_x, yum_lo, yum_hi)) yum_checked += 1;
     }
     if (yum_checked == 0) {
-        std.debug.print("\nLAW VACUOUS  main.yum:41  in fn clamp\n    clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\n  no input satisfied `given`, so nothing was checked\n", .{});
+        std.debug.print("\nLAW VACUOUS  main.yum:43  in fn clamp\n    clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\n  no input satisfied `given`, so nothing was checked\n", .{});
         return error.LawVacuous;
     }
 }

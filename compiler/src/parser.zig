@@ -17,6 +17,15 @@ const Parser = struct {
     pending_unless: ?[]const u8 = null,
     /// Line number of the line before the first: files of a project get their own ranges.
     base: u32 = 0,
+    /// A block whose `}` sat further left than its opening line, so the `}`
+    /// probably belongs to an outer block: named when that outer block turns
+    /// out to have no `}`.
+    suspect: ?Suspect = null,
+    /// How many `match` cases are open: in one, `name {` is the next case,
+    /// not a function.
+    match_depth: u32 = 0,
+
+    const Suspect = struct { open_line: u32, col: u32, what: []const u8, close_line: u32 };
 
     fn lineNo(p: *Parser) u32 {
         return p.base + @as(u32, @intCast(p.i + 1));
@@ -25,7 +34,130 @@ const Parser = struct {
     fn err(p: *Parser, col: u32, msg: []const u8) void {
         p.diags.err("E001", p.lineNo(), col, msg);
     }
+
+    /// The code of line number `line`, without its comment.
+    fn codeAt(p: *Parser, line: u32) []const u8 {
+        const k = line - p.base - 1;
+        return if (k < p.code.len) stripComment(p.code[k]) else "";
+    }
+
+    /// Column of the last `{` on line number `line`: the one a block opens with.
+    fn braceCol(p: *Parser, line: u32) u32 {
+        const s = p.codeAt(line);
+        return if (std.mem.lastIndexOfScalar(u8, s, '{')) |b| @intCast(b + 1) else firstCol(s);
+    }
+
+    /// Remember a block closed by a `}` further left than the line that opened it.
+    fn closedAt(p: *Parser, open_line: u32, what: []const u8, close_line: u32) void {
+        if (p.suspect != null) return;
+        if (firstCol(p.codeAt(close_line)) < firstCol(p.codeAt(open_line)))
+            p.suspect = .{ .open_line = open_line, .col = p.braceCol(open_line), .what = what, .close_line = close_line };
+    }
+
+    /// E049: the `{` on `open_line` never gets its `}`. `stop` is the line
+    /// where the block can't go on (null at the end of the file).
+    fn unclosed(p: *Parser, open_line: u32, what: []const u8, stop: ?Stop) void {
+        var notes: [2]ast.Note = undefined;
+        var n: usize = 0;
+        if (p.suspect) |s| if (s.open_line > open_line) {
+            notes[n] = .{ .line = s.open_line, .col = s.col, .msg = u.fmt(
+                "maybe it is {s} here that is missing its `}}`: the `}}` on line {d} that closes it is indented less than it, as if it closed an outer block",
+                .{ s.what, s.close_line - p.base },
+            ) };
+            n += 1;
+            p.suspect = null;
+        };
+        const guessed = n > 0;
+        if (stop) |st| {
+            const msg = if (guessed)
+                u.fmt("{s} is still open here, where {s} starts", .{ what, st.kind })
+            else
+                u.fmt("add the `}}` before this line, which starts {s}", .{st.kind});
+            notes[n] = .{ .line = st.line, .col = st.col, .msg = msg };
+            n += 1;
+        }
+        const msg = if (stop != null)
+            u.fmt("{s} is missing its closing `}}`", .{what})
+        else
+            u.fmt("{s} is missing its closing `}}`: the file ends while it is still open", .{what});
+        p.diags.errNotes("E049", open_line, p.braceCol(open_line), msg, notes[0..n]);
+    }
 };
+
+/// Where an unclosed block was cut short: the line, and what starts there.
+const Stop = struct { line: u32, col: u32, kind: []const u8 };
+
+/// What a line starts when it can only be at the top level of a file (a
+/// function, `struct`, ...), or null. Inside a block or a type body such a
+/// line means the block before it was never closed. With `typed_only`, a
+/// function counts only with a return type (`int f() {`), not as `name {`.
+fn topLevelStart(t: []const u8, typed_only: bool) ?[]const u8 {
+    if (u.startsWithWord(t, "priv")) return topLevelStart(u.trim(t["priv".len..]), typed_only) orelse "a `priv` declaration";
+    if (u.startsWithWord(t, "struct")) return "a `struct`";
+    if (u.startsWithWord(t, "enum")) return "an `enum`";
+    if (u.startsWithWord(t, "union")) return "a `union`";
+    if (isClassHead(t)) return "a `class`";
+    if (u.startsWithWord(t, "extern")) return "an `extern` declaration";
+    // `[ReturnType] name[(params)] {`
+    if (t.len < 2 or t[t.len - 1] != '{') return null;
+    if (isKeywordLine(t, &.{ "if", "else", "unless", "while", "for", "match", "explicit", "law", "return", "defer" })) return null;
+    const head = u.trimRight(t[0 .. t.len - 1]);
+    if (head.len == 0 or findAssign(head) != null or findTop(head, ":=") != null or findTop(head, "::") != null) return null;
+    var sig = head;
+    if (head[head.len - 1] == ')') sig = u.trimRight(head[0 .. std.mem.indexOfScalar(u8, head, '(') orelse return null]);
+    const nt = splitTypeName(sig) orelse return null;
+    if (typed_only and nt.ty == null) return null;
+    return "a function";
+}
+
+/// A line that can't be a field, value or variant of a `struct`, `enum` or
+/// `union`, so the type before it is missing its `}`.
+fn leavesTypeBody(t: []const u8) bool {
+    return t.len > 0 and (t[t.len - 1] == '{' or topLevelStart(t, false) != null);
+}
+
+/// `class Name {` (or `class Name { int a, int b }` on one line). Only then
+/// is `class` a keyword: a struct field or a local may be called `class`.
+fn isClassHead(t: []const u8) bool {
+    if (!u.startsWithWord(t, "class")) return false;
+    const rest = u.trim(t["class".len..]);
+    var n: usize = 0;
+    while (n < rest.len and u.isIdentChar(rest[n])) n += 1;
+    if (n == 0 or !u.isIdentStart(rest[0])) return false;
+    const after = u.trim(rest[n..]);
+    return after.len > 0 and after[0] == '{';
+}
+
+/// The lines of `code` that are fields of a `class` body (not its methods):
+/// like the fields of a struct, they end with their line, without `;`.
+fn classFieldLines(code: []const []const u8) []bool {
+    const out = u.gpa.alloc(bool, code.len) catch u.oom();
+    @memset(out, false);
+    var li: usize = 0;
+    while (li < code.len) : (li += 1) {
+        const t = u.trim(stripComment(code[li]));
+        if (!isClassHead(dropPriv(t))) continue;
+        var depth: i32 = balanceOf(t).brace;
+        while (depth > 0 and li + 1 < code.len) {
+            li += 1;
+            const s = u.trim(stripComment(code[li]));
+            if (s.len == 0) continue;
+            if (depth == 1) {
+                // a type or a class starting here: this class was never closed (parseClass says so)
+                if (s[0] != '}' and s[s.len - 1] != '{' and topLevelStart(s, false) != null) {
+                    li -= 1;
+                    break;
+                }
+                if (s[0] != '}' and s[s.len - 1] != '{') {
+                    out[li] = true;
+                    continue;
+                }
+            }
+            depth += balanceOf(s).brace;
+        }
+    }
+    return out;
+}
 
 /// Cut a `//` comment off a line. `//` counts only at the start of the line
 /// or after whitespace, and not inside a "string".
@@ -211,6 +343,7 @@ fn isKeywordLine(t: []const u8, comptime words: []const []const u8) bool {
 /// `import x`, `type X | ...`: lines that are not statements, as opposed to
 /// `type := 3;`.
 fn isDeclLine(t: []const u8) bool {
+    if (importHead(dropPriv(t)) != null or isSilentImport(t)) return true;
     for ([_][]const u8{ "import", "type" }) |w| {
         if (!u.startsWithWord(t, w)) continue;
         const rest = u.trim(t[w.len..]);
@@ -221,12 +354,42 @@ fn isDeclLine(t: []const u8) bool {
     return false;
 }
 
+/// `silent import abc.yum`: an older way to write `import: abc.yum`.
+fn isSilentImport(t: []const u8) bool {
+    return u.startsWithWord(t, "silent") and u.startsWithWord(u.trim(t["silent".len..]), "import");
+}
+
+/// A `:` that starts a declaration's body, not `::` or `:=`.
+fn isLoneColon(s: []const u8) bool {
+    return s.len > 0 and s[0] == ':' and !(s.len > 1 and (s[1] == ':' or s[1] == '='));
+}
+
+/// `import: PATH` (name null) or `import NAME: PATH`; null if `t` is neither.
+const ImportHead = struct { name: ?[]const u8, path: []const u8 };
+fn importHead(t: []const u8) ?ImportHead {
+    if (!u.startsWithWord(t, "import")) return null;
+    const rest = u.trim(t["import".len..]);
+    if (isLoneColon(rest)) return .{ .name = null, .path = u.trim(rest[1..]) };
+    if (rest.len == 0 or !u.isIdentStart(rest[0])) return null;
+    var k: usize = 0;
+    while (k < rest.len and u.isIdentChar(rest[k])) k += 1;
+    const after = u.trim(rest[k..]);
+    if (!isLoneColon(after)) return null;
+    return .{ .name = rest[0..k], .path = u.trim(after[1..]) };
+}
+
+/// The line without a leading `priv`.
+fn dropPriv(t: []const u8) []const u8 {
+    return if (u.startsWithWord(t, "priv")) u.trim(t["priv".len..]) else t;
+}
+
 /// Is `t` the start of a new statement (so the unfinished one before it is
 /// missing its `;`) rather than a continuation of the same statement?
 fn startsNewStatement(buf: []const u8, t: []const u8) bool {
     if (buf.len == 0 or t.len == 0) return false;
     const b = balanceOf(buf);
     if (b.paren != 0 or b.brace != 0) return false;
+    if (u.startsWith(t, "<-")) return true;
     const last = buf[buf.len - 1];
     const ends_value = u.isIdentChar(last) or last == ')' or last == ']' or last == '"' or last == '}' or
         u.endsWith(buf, "++") or u.endsWith(buf, "--");
@@ -244,8 +407,8 @@ fn isHintLine(t: []const u8) bool {
 
 fn isBoundary(t: []const u8) bool {
     if (t.len == 0) return false;
-    if (t[0] == '}' or t[0] == '|' or t[0] == '~' or isHintLine(t)) return true;
-    return isKeywordLine(t, &.{ "struct", "enum", "union", "explicit" }) or isDeclLine(t);
+    if (t[0] == '}' or t[0] == '|' or t[0] == '@' or t[0] == '~' or isHintLine(t)) return true;
+    return isKeywordLine(dropPriv(t), &.{ "struct", "enum", "union", "explicit" }) or isClassHead(dropPriv(t)) or isDeclLine(t);
 }
 
 /// Turn physical lines into statements. A statement of code ends with `;`
@@ -258,8 +421,10 @@ fn joinStatements(code: []const []const u8, diags: *ast.Diags, base: u32) [][]co
     var buf: u.Str = .empty;
     var gathering = false;
     var buf_line: usize = 0;
+    var buf_last: usize = 0;
     var buf_indent: []const u8 = "";
     var prose_depth: usize = 0;
+    const class_field = classFieldLines(code);
 
     var li: usize = 0;
     while (li < code.len) : (li += 1) {
@@ -272,6 +437,7 @@ fn joinStatements(code: []const []const u8, diags: *ast.Diags, base: u32) [][]co
             if (!isBoundary(t) and !startsNewStatement(buf.items, t)) {
                 u.put(&buf, " ");
                 u.put(&buf, t);
+                buf_last = li;
                 if (isComplete(buf.items)) {
                     out[buf_line] = u.fmt("{s}{s}", .{ buf_indent, buf.items });
                     gathering = false;
@@ -279,12 +445,17 @@ fn joinStatements(code: []const []const u8, diags: *ast.Diags, base: u32) [][]co
                 continue;
             }
             // the statement before this line never got its `;`
-            diags.err("E034", base + @as(u32, @intCast(buf_line + 1)), firstCol(code[buf_line]), "missing `;` at the end of this statement");
+            missingSemicolon(code, diags, base, buf_line, buf_last);
             out[buf_line] = u.fmt("{s}{s}", .{ buf_indent, buf.items });
             gathering = false;
         }
 
         if (t.len == 0) {
+            out[li] = raw;
+            continue;
+        }
+        // the head and the fields of a `class` end with their line, as a struct's do
+        if (class_field[li] or isClassHead(dropPriv(t))) {
             out[li] = raw;
             continue;
         }
@@ -303,9 +474,9 @@ fn joinStatements(code: []const []const u8, diags: *ast.Diags, base: u32) [][]co
             } else if (t[t.len - 1] == '{') prose_depth += 1;
             continue;
         }
-        if (t[0] == '|' or isHintLine(t)) {
+        if (t[0] == '|' or t[0] == '@' or isHintLine(t)) {
             out[li] = raw;
-            const rest = u.trim(if (t[0] == '|') t[1..] else t[hint_mark.len..]);
+            const rest = u.trim(if (t[0] == '|' or t[0] == '@') t[1..] else t[hint_mark.len..]);
             if (t[0] == '|' and u.eql(rest, "{")) {
                 prose_depth = 1;
             } else if (opensLongProse(rest)) {
@@ -325,19 +496,21 @@ fn joinStatements(code: []const []const u8, diags: *ast.Diags, base: u32) [][]co
             out[li] = raw;
             continue;
         }
-        if (isKeywordLine(t, &.{ "struct", "enum", "union" })) {
+        if (isKeywordLine(dropPriv(t), &.{ "struct", "enum", "union" })) {
             // the body is read line by line, up to the closing brace
             out[li] = raw;
             var depth = balanceOf(t).brace;
             while (depth > 0 and li + 1 < code.len) {
+                // a function or type starts: this body was never closed (parseTypeDecl says so)
+                if (leavesTypeBody(u.trim(stripComment(code[li + 1])))) break;
                 li += 1;
                 out[li] = code[li];
                 depth += balanceOf(u.trim(stripComment(code[li]))).brace;
             }
             continue;
         }
-        // a description (`int x = 3 | text`) ends the statement
-        if (findBar(t) != null or isHeader(t)) {
+        // a description (`int x = 3 | text`) ends the statement, and so do `<-`, `X` and `U`
+        if (findBar(t) != null or isHeader(t) or isBareJump(t)) {
             out[li] = raw;
             continue;
         }
@@ -345,16 +518,29 @@ fn joinStatements(code: []const []const u8, diags: *ast.Diags, base: u32) [][]co
         buf = .empty;
         u.put(&buf, t);
         buf_line = li;
+        buf_last = li;
         buf_indent = raw[0 .. firstCol(raw) - 1];
         if (isComplete(buf.items)) {
             out[li] = raw;
         } else gathering = true;
     }
     if (gathering) {
-        diags.err("E034", base + @as(u32, @intCast(buf_line + 1)), firstCol(code[buf_line]), "missing `;` at the end of this statement");
+        missingSemicolon(code, diags, base, buf_line, buf_last);
         out[buf_line] = u.fmt("{s}{s}", .{ buf_indent, buf.items });
     }
     return out;
+}
+
+/// E034, with the caret just after the statement's last character, where
+/// the `;` goes. The statement runs from line index `first` to `last`.
+fn missingSemicolon(code: []const []const u8, diags: *ast.Diags, base: u32, first: usize, last: usize) void {
+    const end = u.trimRight(stripComment(code[last]));
+    const line = base + @as(u32, @intCast(last + 1));
+    const col: u32 = @intCast(end.len + 1);
+    const msg = "missing `;` at the end of this statement";
+    if (first == last) return diags.err("E034", line, col, msg);
+    const start: ast.Note = .{ .line = base + @as(u32, @intCast(first + 1)), .col = firstCol(code[first]), .msg = "the statement starts here" };
+    diags.errNotes("E034", line, col, msg, &.{start});
 }
 
 pub fn parse(path: []const u8, source: []const u8, diags: *ast.Diags) ast.File {
@@ -371,17 +557,40 @@ pub fn parseAt(path: []const u8, source: []const u8, base: u32, diags: *ast.Diag
     var attrs: std.ArrayList(ast.Attr) = .empty;
     var types: std.ArrayList(ast.TypeDecl) = .empty;
     var consts: std.ArrayList(ast.Const) = .empty;
+    var fills: std.ArrayList(ast.Intent) = .empty;
 
+    // declarations from this index on came from a `priv` line
+    var priv_from: ?[4]usize = null;
     while (p.i < p.lines.len) {
+        if (priv_from) |m| {
+            markPriv(fns.items[m[0]..], lets.items[m[1]..], types.items[m[2]..], consts.items[m[3]..]);
+            priv_from = null;
+        }
         const raw = p.code[p.i];
-        const t = u.trim(stripComment(raw));
+        var t = u.trim(stripComment(raw));
         const col = firstCol(raw);
         if (t.len == 0) {
             p.i += 1;
             continue;
         }
+        if (u.startsWithWord(t, "priv")) {
+            // `priv int helper() {`, `priv LIMIT :: 10;`: only this file may use it
+            t = u.trim(t["priv".len..]);
+            if (t.len == 0 or u.startsWithWord(t, "import") or u.startsWithWord(t, "priv") or t[0] == '~' or u.startsWithWord(t, "main")) {
+                p.err(col, "`priv` goes before a function, type, constant or global, as in `priv int helper() {`");
+                p.i += 1;
+                continue;
+            }
+            priv_from = .{ fns.items.len, lets.items.len, types.items.len, consts.items.len };
+        }
         if (u.startsWithWord(t, "import")) {
             if (parseImport(&p, t, col)) |im| u.append(ast.Import, &imports, im);
+            p.i += 1;
+            continue;
+        }
+        if (isSilentImport(t)) {
+            const old_path = u.trim(u.trim(t["silent".len..])["import".len..]);
+            p.err(col, u.fmt("write a silent import as `import: {s}`", .{old_path}));
             p.i += 1;
             continue;
         }
@@ -406,6 +615,10 @@ pub fn parseAt(path: []const u8, source: []const u8, base: u32, diags: *ast.Diag
             if (parseTypeDecl(&p, t, col)) |td| u.append(ast.TypeDecl, &types, td);
             continue;
         }
+        if (isClassHead(t)) {
+            if (parseClass(&p, t, col, &fns)) |td| u.append(ast.TypeDecl, &types, td);
+            continue;
+        }
         if (t[0] == '~') {
             if (parseAttr(&p, t, col)) |a| u.append(ast.Attr, &attrs, a);
             p.i += 1;
@@ -414,6 +627,13 @@ pub fn parseAt(path: []const u8, source: []const u8, base: u32, diags: *ast.Diag
         if (isHintLine(t)) {
             p.err(col, "a `§` hint goes inside a function, next to the code it is about");
             p.i += 1;
+            continue;
+        }
+        if (t[0] == '@') {
+            // declarations (functions, types, ...) for the AI to write as Yum code
+            const line = p.lineNo();
+            p.i += 1;
+            if (parseFill(&p, t, line, col)) |f| u.append(ast.Intent, &fills, f);
             continue;
         }
         const opens_block = t[t.len - 1] == '{';
@@ -437,6 +657,8 @@ pub fn parseAt(path: []const u8, source: []const u8, base: u32, diags: *ast.Diag
         p.i += 1;
     }
 
+    if (priv_from) |m| markPriv(fns.items[m[0]..], lets.items[m[1]..], types.items[m[2]..], consts.items[m[3]..]);
+
     return .{
         .path = path,
         .source = source,
@@ -447,7 +669,16 @@ pub fn parseAt(path: []const u8, source: []const u8, base: u32, diags: *ast.Diag
         .types = types.items,
         .consts = consts.items,
         .imports = imports.items,
+        .fills = fills.items,
     };
+}
+
+/// Mark the declarations of a `priv` line.
+fn markPriv(fs: []ast.Fn, ls: []ast.Let, ts: []ast.TypeDecl, ks: []ast.Const) void {
+    for (fs) |*x| x.is_priv = true;
+    for (ls) |*x| x.is_priv = true;
+    for (ts) |*x| x.is_priv = true;
+    for (ks) |*x| x.is_priv = true;
 }
 
 /// Keywords of the syntax before v0.2, with what to write now.
@@ -460,13 +691,15 @@ fn oldTopLevel(t: []const u8) ?[]const u8 {
 
 const TypeName = struct { ty: ?[]const u8, name: []const u8 };
 
-/// A type as it is written: a name, `?`, `[T]` or `!T`.
+/// A type as it is written: a name, `shapes.Point` (a type from the file
+/// imported as `shapes`), `?`, `[T]` or `!T`.
 fn isTypeText(t: []const u8) bool {
     var s = t;
     if (s.len > 0 and s[0] == '!') s = s[1..];
     // `?T`: a value that may be `null`
     if (s.len > 1 and s[0] == '?') return isTypeText(s[1..]);
     if (s.len >= 2 and s[0] == '[' and s[s.len - 1] == ']') return isTypeText(u.trim(s[1 .. s.len - 1]));
+    if (std.mem.indexOfScalar(u8, s, '.')) |dot| return u.isIdent(s[0..dot]) and u.isIdent(s[dot + 1 ..]);
     return u.isIdent(s) or u.eql(s, "?");
 }
 
@@ -490,6 +723,7 @@ fn parseFn(p: *Parser, t: []const u8, col: u32) ?ast.Fn {
     const line = p.lineNo();
     const head = u.trimRight(t[0 .. t.len - 1]);
     p.i += 1;
+    p.suspect = null;
     var bad: ?[]const u8 = null;
     var sig = head;
     var params: std.ArrayList(ast.Param) = .empty;
@@ -526,7 +760,7 @@ fn parseFn(p: *Parser, t: []const u8, col: u32) ?ast.Fn {
         return null;
     }
     const name = nt.?.name;
-    const body = parseBlock(p, line, u.fmt("`{s}`", .{name}), .none);
+    const body = parseBlock(p, line, u.fmt("the function `{s}`", .{name}), .none);
     return .{
         .name = name,
         .params = params.toOwnedSlice(u.gpa) catch u.oom(),
@@ -647,6 +881,7 @@ fn parseBlock(p: *Parser, open_line: u32, what: []const u8, tail: Tail) []ast.St
         }
         if (u.eql(t, "}") or u.eql(t, "};")) {
             p.i += 1;
+            p.closedAt(open_line, what, line);
             return list.toOwnedSlice(u.gpa) catch u.oom();
         }
         if (t[0] == '}') {
@@ -658,6 +893,7 @@ fn parseBlock(p: *Parser, open_line: u32, what: []const u8, tail: Tail) []ast.St
                 } else {
                     p.diags.err("E001", line, col, "`else` without a matching `if`");
                 }
+                p.closedAt(open_line, what, line);
                 return list.toOwnedSlice(u.gpa) catch u.oom();
             }
             if (u.startsWithWord(after, "unless")) {
@@ -667,6 +903,7 @@ fn parseBlock(p: *Parser, open_line: u32, what: []const u8, tail: Tail) []ast.St
                 } else {
                     p.diags.err("E001", line, col, "`unless` goes after the last block of an `if`: `} unless condition`");
                 }
+                p.closedAt(open_line, what, line);
                 return list.toOwnedSlice(u.gpa) catch u.oom();
             }
         }
@@ -675,9 +912,14 @@ fn parseBlock(p: *Parser, open_line: u32, what: []const u8, tail: Tail) []ast.St
             p.i += 1;
             continue;
         }
-        if (u.startsWithWord(t, "import") and !u.startsWith(u.trim(t[6..]), "=") and !u.startsWith(u.trim(t[6..]), ":")) {
+        if (importHead(t) != null or (u.startsWithWord(t, "import") and !u.startsWith(u.trim(t[6..]), "=") and !u.startsWith(u.trim(t[6..]), ":"))) {
             p.err(col, "`import` goes at the top level of a file, outside functions");
             p.i += 1;
+            continue;
+        }
+        if (isDeferLine(t)) {
+            p.i += 1;
+            if (parseDefer(p, t, line, col)) |d| u.append(ast.Stmt, &list, .{ .@"defer" = d });
             continue;
         }
         if (u.startsWithWord(t, "while")) {
@@ -690,15 +932,37 @@ fn parseBlock(p: *Parser, open_line: u32, what: []const u8, tail: Tail) []ast.St
             if (parseFor(p, t[3..], line, col)) |f| u.append(ast.Stmt, &list, .{ .@"for" = f });
             continue;
         }
-        if (u.eql(dropSemicolon(t), "break") or u.eql(dropSemicolon(t), "continue")) {
+        if (u.eql(t, "X") or u.eql(t, "U")) {
+            // `X` leaves the loop, `U` starts its next round
             p.i += 1;
             const j: ast.Jump = .{ .line = line, .col = col };
-            u.append(ast.Stmt, &list, if (u.eql(dropSemicolon(t), "break")) .{ .@"break" = j } else .{ .@"continue" = j });
+            u.append(ast.Stmt, &list, if (t[0] == 'X') .{ .@"break" = j } else .{ .@"continue" = j });
             continue;
         }
-        if (u.eql(dropSemicolon(t), "return")) {
+        if (u.eql(t, "X;") or u.eql(t, "U;")) {
             p.i += 1;
-            u.append(ast.Stmt, &list, .{ .ret = .{ .value = null, .line = line, .col = col } });
+            p.diags.err("E001", line, col, u.fmt("`{c}` stands alone on its line, without `;`", .{t[0]}));
+            continue;
+        }
+        if (u.startsWith(t, "<-")) {
+            // `<-` returns nothing, `<- value;` returns the value
+            p.i += 1;
+            const rest = u.trim(t[2..]);
+            if (rest.len == 0) {
+                u.append(ast.Stmt, &list, .{ .ret = .{ .value = null, .line = line, .col = col } });
+            } else if (u.eql(rest, ";")) {
+                p.diags.err("E001", line, col, "`<-` alone returns nothing and takes no `;`; to return a value, write `<- value;`");
+            } else {
+                const vcol = col + @as(u32, @intCast(std.mem.indexOf(u8, t, rest).?));
+                if (parseWholeExpr(p, dropSemicolon(rest), line, vcol)) |v| {
+                    u.append(ast.Stmt, &list, .{ .ret = .{ .value = v, .line = line, .col = col } });
+                }
+            }
+            continue;
+        }
+        if (oldJump(dropSemicolon(t))) |hint| {
+            p.i += 1;
+            p.diags.err("E001", line, col, hint);
             continue;
         }
         if (u.startsWithWord(t, "if")) {
@@ -710,6 +974,12 @@ fn parseBlock(p: *Parser, open_line: u32, what: []const u8, tail: Tail) []ast.St
         if (isHintLine(t)) {
             p.i += 1;
             if (parseHint(p, t, line, col)) |h| u.append(ast.Stmt, &list, .{ .hint = h });
+            continue;
+        }
+
+        if (t[0] == '@') {
+            p.i += 1;
+            if (parseFill(p, t, line, col)) |f| u.append(ast.Stmt, &list, .{ .intent = f });
             continue;
         }
 
@@ -768,24 +1038,77 @@ fn parseBlock(p: *Parser, open_line: u32, what: []const u8, tail: Tail) []ast.St
                 law_expr = parseWholeExpr(p, claim_text, line, text_col) orelse continue;
             }
             u.append(ast.Stmt, &list, .{ .law = .{ .text = text, .expr = law_expr, .given = given, .line = line, .col = col } });
+        } else if (topLevelStart(t, p.match_depth > 0)) |kind| {
+            // a new function or type: this block (and any around it) was never closed
+            p.unclosed(open_line, what, .{ .line = line, .col = col, .kind = kind });
+            return list.toOwnedSlice(u.gpa) catch u.oom();
         } else {
             if (parseSimple(p, t, line, col)) |s| u.append(ast.Stmt, &list, s);
             p.i += 1;
         }
     }
-    p.diags.err("E001", open_line, 1, u.fmt("missing `}}` to close {s}", .{what}));
+    p.unclosed(open_line, what, null);
     return list.toOwnedSlice(u.gpa) catch u.oom();
 }
 
-/// A line that is a declaration, an assignment, a call, or a value to return:
+/// `defer ...`, and not a name `defer` (`defer := 3;`).
+fn isDeferLine(t: []const u8) bool {
+    if (!u.startsWithWord(t, "defer")) return false;
+    const rest = u.trim(t["defer".len..]);
+    return rest.len == 0 or !(std.mem.indexOfScalar(u8, ":=+-*/%.[(", rest[0]) != null);
+}
+
+/// `defer free node;`, `defer | close the log`, or `defer {` ... `}`: code that
+/// runs when the block ends. The `defer` line has been consumed.
+fn parseDefer(p: *Parser, t: []const u8, line: u32, col: u32) ?ast.Defer {
+    const rest = u.trim(t["defer".len..]);
+    const rcol = col + @as(u32, @intCast(t.len - rest.len));
+    if (rest.len == 0) {
+        p.diags.err("E001", line, col, "say what to do when the block ends: `defer free node;`, or `defer { ... }`");
+        return null;
+    }
+    if (u.eql(rest, "{")) {
+        const body = parseBlock(p, line, "the `defer` block", .none);
+        return .{ .body = body, .line = line, .col = col };
+    }
+    if (u.startsWith(rest, "<-") or isBareJump(dropSemicolon(rest))) {
+        p.diags.err("E050", line, rcol, "a `defer` runs while its block is being left, so it can't leave anything itself (`<-`, `X`, `U`)");
+        return null;
+    }
+    const body = u.gpa.alloc(ast.Stmt, 1) catch u.oom();
+    if (rest[0] == '|') {
+        body[0] = .{ .intent = .{ .text = dropSemicolon(u.trim(rest[1..])), .line = line, .col = rcol, .children = &.{}, .has_block = false } };
+        return .{ .body = body, .line = line, .col = col };
+    }
+    if (rest[rest.len - 1] == '{') {
+        p.diags.err("E001", line, rcol, "a `defer` with a block of its own is written `defer {`, with the statements inside");
+        _ = parseBlock(p, line, "the block", .none);
+        return null;
+    }
+    body[0] = parseSimple(p, rest, line, rcol) orelse return null;
+    return .{ .body = body, .line = line, .col = col };
+}
+
+/// A line that is a declaration, an assignment or a call:
 ///   name := value     Type name = value     name :: value
 ///   target = value    target += value       target++
-///   call(args)        value
+///   call(args)        free object           destroy object
 fn parseSimple(p: *Parser, t: []const u8, line: u32, col: u32) ?ast.Stmt {
     const s = dropSemicolon(t);
     if (s.len == 0) return null;
+    // `free node;` frees the object, `destroy node;` it and every object it reaches:
+    // calls of the builtins `free(node)` and `destroy(node)`
+    for ([_][]const u8{ "free", "destroy" }) |kw| if (u.startsWithWord(s, kw)) {
+        const rest = u.trim(s[kw.len..]);
+        if (rest.len > 0 and (u.isIdentStart(rest[0]) or std.ascii.isDigit(rest[0]) or rest[0] == '"') and findAssign(rest) == null and findTop(rest, ":=") == null) {
+            const at = col + @as(u32, @intCast(s.len - rest.len));
+            const args = u.gpa.alloc(ast.Expr, 1) catch u.oom();
+            args[0] = parseWholeExpr(p, rest, line, at) orelse return null;
+            return .{ .call = .{ .name = kw, .args = args, .line = line, .col = col } };
+        }
+    };
     if (s[0] == '<') {
-        p.diags.err("E001", line, col, "`<` is not used any more: a value alone on a line returns it, and `return` alone returns nothing");
+        p.diags.err("E001", line, col, "`<` is not used any more: return a value with `<- value;`, or return nothing with `<-`");
         return null;
     }
     if (u.startsWithWord(s, "var") and s.len > 3 and s[3] == ' ') {
@@ -793,7 +1116,7 @@ fn parseSimple(p: *Parser, t: []const u8, line: u32, col: u32) ?ast.Stmt {
         return null;
     }
     if (u.startsWithWord(s, "return")) {
-        p.diags.err("E001", line, col, "`return` stands alone and returns nothing; to return a value, write the value alone on the line");
+        p.diags.err("E001", line, col, u.fmt("`return` is not used any more: write `<- {s};` to return a value, or `<-` to return nothing", .{u.trim(s["return".len..])}));
         return null;
     }
     // x++ and x--
@@ -859,8 +1182,23 @@ fn parseSimple(p: *Parser, t: []const u8, line: u32, col: u32) ?ast.Stmt {
     }
     const e = parseWholeExpr(p, s, line, col) orelse return null;
     if (e.kind == .call) return .{ .call = e.call.?.* };
-    // a value alone on a line is returned
-    return .{ .ret = .{ .value = e, .line = line, .col = col } };
+    // a value alone on a line does nothing: it is returned with `<-`
+    p.diags.err("E012", line, col, u.fmt("`{s}` alone on a line does nothing: return it with `<- {s};`, or discard it with `_ = {s};`", .{ e.text, e.text, e.text }));
+    return null;
+}
+
+/// The hint for `break`, `continue` and `return` alone on a line, which are
+/// written `X`, `U` and `<-` now.
+fn oldJump(s: []const u8) ?[]const u8 {
+    if (u.eql(s, "break")) return "`break` is not used any more: write `X` alone on the line to leave the loop";
+    if (u.eql(s, "continue")) return "`continue` is not used any more: write `U` alone on the line to start the loop's next round";
+    if (u.eql(s, "return")) return "`return` is not used any more: write `<-` to return nothing, or `<- value;` to return a value";
+    return null;
+}
+
+/// `<-`, `X` and `U` alone on a line: whole statements without a `;`.
+fn isBareJump(t: []const u8) bool {
+    return u.eql(t, "<-") or u.eql(t, "X") or u.eql(t, "U");
 }
 
 /// `§ text` (or `§ (` ... `)` over several lines): a note to the AI. The line has
@@ -877,6 +1215,32 @@ fn parseHint(p: *Parser, t: []const u8, line: u32, col: u32) ?ast.Hint {
         return null;
     }
     return .{ .text = text, .line = line, .col = col, .text_col = col + 3 };
+}
+
+/// `@ text` (or `@ (` ... `)` over several lines): prose the AI writes as Yum
+/// code, which yumc then compiles itself (SPEC.md 5.1d). The line has been
+/// consumed.
+fn parseFill(p: *Parser, t: []const u8, line: u32, col: u32) ?ast.Intent {
+    var text = dropSemicolon(u.trim(t[1..]));
+    var has_block = false;
+    if (opensLongProse(text)) {
+        const lp = parseLongProse(p, text, line, col);
+        text = lp.text;
+        has_block = lp.has_block;
+    } else if (text.len > 0 and text[text.len - 1] == '{') {
+        text = u.trimRight(text[0 .. text.len - 1]);
+        has_block = true;
+    }
+    if (has_block) {
+        p.diags.err("E001", line, col, "an `@` line has no block: the AI writes all of its code, so say everything in the text (`| text {` takes a block)");
+        _ = parseBlock(p, line, "the block", .none);
+        return null;
+    }
+    if (text.len == 0) {
+        p.diags.err("E011", line, col, "empty `@` line: say what Yum code should be written");
+        return null;
+    }
+    return .{ .text = text, .line = line, .col = col, .children = &.{}, .has_block = false, .fill = true };
 }
 
 /// A condition: an expression, or `| prose` for the AI to turn into one.
@@ -1260,11 +1624,19 @@ const ExprParser = struct {
             while (e.pos < e.s.len and u.isIdentChar(e.s[e.pos])) e.pos += 1;
             const name = e.s[fstart..e.pos];
             if (e.pos < e.s.len and e.s[e.pos] == '(') {
-                // `Type.variant(args)`: a call whose name is the dotted path
+                // `Type.variant(args)`, `abc.triangle(5)`, `hero.heal(5)`: a call whose
+                // name is the dotted path; what comes before `.name` is kept too
                 const args = e.argList() orelse return null;
+                const recv = u.gpa.create(ast.Expr) catch u.oom();
+                recv.* = base;
                 const call = u.gpa.create(ast.Call) catch u.oom();
-                call.* = .{ .name = e.s[start..fstart + name.len], .args = args, .line = e.line, .col = e.col + @as(u32, @intCast(start)) };
+                call.* = .{ .name = e.s[start..fstart + name.len], .args = args, .line = e.line, .col = e.col + @as(u32, @intCast(start)), .recv = recv };
                 base = .{ .kind = .call, .text = e.s[start..e.pos], .call = call };
+                continue;
+            }
+            if (base.kind == .ident and e.pos < e.s.len and e.s[e.pos] == '{') {
+                // `shapes.Point{x: 1}`: a struct from the file imported as `shapes`
+                base = e.structLit(e.s[start..e.pos], start) orelse return null;
                 continue;
             }
             const lhs = u.gpa.create(ast.Expr) catch u.oom();
@@ -1504,7 +1876,7 @@ test "parse the syntax" {
         \\    for n {
         \\        days += count;
         \\    }
-        \\    true;
+        \\    <- true;
         \\}
         \\main {
         \\    ~ style 3D // mood
@@ -1517,7 +1889,7 @@ test "parse the syntax" {
         \\        (a small one)
         \\    )
         \\    if days > MAX && !(days == 9) {
-        \\        return;
+        \\        <-
         \\    } else {
         \\        [int] xs = [1, 2];
         \\    } unless | it is night
@@ -1561,6 +1933,47 @@ test "parse the syntax" {
     try T.expectEqual(@as(usize, 1), d2.list.items.len);
     try T.expectEqualStrings("E034", d2.list.items[0].code);
     try T.expectEqual(@as(u32, 2), d2.list.items[0].line);
+    // the caret goes where the `;` belongs
+    try T.expectEqual(@as(u32, 11), d2.list.items[0].col);
+}
+
+test "a `{` without its `}` is reported at the `{`" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    u.gpa = arena.allocator();
+    const T = std.testing;
+
+    // a struct cut short by a function: one error at the struct, and `main` still parses
+    var d: ast.Diags = .{};
+    const f = parse("t.yum", "struct Character {\n    int hp\n\nmain {\n    print(1);\n}\n", &d);
+    try T.expectEqual(@as(usize, 1), d.list.items.len);
+    try T.expectEqualStrings("E049", d.list.items[0].code);
+    try T.expectEqual(@as(u32, 1), d.list.items[0].line);
+    try T.expectEqual(@as(u32, 18), d.list.items[0].col);
+    try T.expectEqual(@as(u32, 4), d.list.items[0].notes[0].line);
+    try T.expectEqual(@as(usize, 1), f.fns.len);
+    try T.expectEqualStrings("main", f.fns[0].name);
+    try T.expectEqual(@as(usize, 1), f.types[0].fields.len);
+
+    // a function cut short by the next one
+    var d2: ast.Diags = .{};
+    const f2 = parse("t.yum", "main {\n    x := 1;\n\nint foo() {\n    <- 3;\n}\n", &d2);
+    try T.expectEqual(@as(usize, 1), d2.list.items.len);
+    try T.expectEqualStrings("E049", d2.list.items[0].code);
+    try T.expectEqual(@as(u32, 1), d2.list.items[0].line);
+    try T.expectEqual(@as(usize, 2), f2.fns.len);
+
+    // the `}` of `main` closed the `if` instead: a note names the `if`
+    var d3: ast.Diags = .{};
+    _ = parse("t.yum", "main {\n    if 1 > 0 {\n        print(1);\n\n}\n\nint foo() {\n    <- 3;\n}\n", &d3);
+    try T.expectEqual(@as(usize, 1), d3.list.items.len);
+    try T.expectEqualStrings("E049", d3.list.items[0].code);
+    try T.expectEqual(@as(u32, 2), d3.list.items[0].notes[0].line);
+
+    // match cases look like `name {`, and are not mistaken for functions
+    var d4: ast.Diags = .{};
+    _ = parse("t.yum", "enum C { a, b }\n\nmain {\n    c := C.a;\n    match c {\n        a {\n            print(1);\n        }\n        b {\n            print(2);\n        }\n    }\n}\n", &d4);
+    try T.expectEqual(@as(usize, 0), d4.list.items.len);
 }
 
 /// Inside `| { ... }` every line is a `|` line without the bar. `text {`
@@ -1723,7 +2136,9 @@ fn findTop(s: []const u8, needle: []const u8) ?usize {
 fn splitItems(s: []const u8, out: *std.ArrayList([]const u8)) void {
     var rest = s;
     while (true) {
-        const comma = findTopChar(rest, ',') orelse {
+        // a `|` description runs to the end of the line, commas and all
+        const bar = findTopChar(rest, '|') orelse rest.len;
+        const comma = findTopChar(rest[0..bar], ',') orelse {
             const t = u.trim(rest);
             if (t.len > 0) u.append([]const u8, out, t);
             return;
@@ -1757,62 +2172,151 @@ fn parseTypeDecl(p: *Parser, t: []const u8, col: u32) ?ast.TypeDecl {
     const Item = struct { line: u32, col: u32, text: []const u8 };
     var items: std.ArrayList(Item) = .empty;
     var body = s[1..];
-    var closed = false;
+    const what = u.fmt("`{s} {s}`", .{ kw, name });
     while (true) {
         const close = findTopChar(body, '}');
         const part = if (close) |c| body[0..c] else body;
         var parts: std.ArrayList([]const u8) = .empty;
         splitItems(part, &parts);
-        for (parts.items) |it| u.append(Item, &items, .{ .line = p.lineNo(), .col = col, .text = it });
+        const item_col = if (p.lineNo() == line) col else firstCol(p.code[p.i]);
+        for (parts.items) |it| u.append(Item, &items, .{ .line = p.lineNo(), .col = item_col, .text = it });
         p.i += 1;
-        if (close != null) {
-            closed = true;
+        if (close != null) break;
+        if (p.i >= p.lines.len) {
+            p.unclosed(line, what, null);
             break;
         }
-        if (p.i >= p.lines.len) break;
         body = u.trim(stripComment(p.code[p.i]));
-    }
-    if (!closed) {
-        p.diags.err("E001", line, col, u.fmt("missing `}}` to close `{s} {s}`", .{ kw, name }));
-        return null;
+        if (leavesTypeBody(body)) {
+            // `main {` or `struct Other {`: no field looks like that, so the `}` was forgotten
+            const starts = topLevelStart(body, false) orelse "a block";
+            p.unclosed(line, what, .{ .line = p.lineNo(), .col = firstCol(p.code[p.i]), .kind = starts });
+            break;
+        }
     }
     var fields: std.ArrayList(ast.Field) = .empty;
     for (items.items) |it| {
-        var text = it.text;
-        var f: ast.Field = .{ .name = "", .line = it.line, .col = it.col };
-        if (findBar(text)) |bar| {
-            f.desc = u.trim(text[bar + 1 ..]);
-            text = u.trim(text[0..bar]);
-        }
-        if (findAssign(text)) |eq| {
-            if (kind != .@"struct") {
-                p.diags.err("E001", it.line, it.col, "only struct fields can have default values");
-                continue;
-            }
-            f.default = parseWholeExpr(p, u.trim(text[eq + 1 ..]), it.line, it.col) orelse continue;
-            text = u.trim(text[0..eq]);
-        }
-        if (std.mem.indexOfScalar(u8, text, ':') != null) {
-            p.diags.err("E001", it.line, it.col, u.fmt("`{s}`: the type comes first, as in `int hp`", .{text}));
-            continue;
-        }
-        const nt = splitTypeName(text) orelse {
-            p.diags.err("E001", it.line, it.col, u.fmt("expected {s}, got `{s}`", .{ if (kind == .@"enum") "a name" else "`Type name`", text }));
-            continue;
-        };
-        f.name = nt.name;
-        f.ty = nt.ty;
-        if (kind == .@"enum" and nt.ty != null) {
-            p.diags.err("E001", it.line, it.col, u.fmt("enum values have no type: write just `{s}`", .{f.name}));
-            continue;
-        }
-        if (kind == .@"struct" and nt.ty == null) {
-            p.diags.err("E001", it.line, it.col, u.fmt("struct field `{s}` needs a type: `Type {s}`", .{ f.name, f.name }));
-            continue;
-        }
-        u.append(ast.Field, &fields, f);
+        if (parseField(p, kind, it.text, it.line, it.col)) |f| u.append(ast.Field, &fields, f);
     }
     return .{ .kind = kind, .name = name, .fields = fields.items, .line = line, .col = col };
+}
+
+/// One item of a type body:
+///   struct or class field   Type name [= default] [| description]
+///   enum value              name [| description]
+///   union variant           name  or  Type name   [| description]
+fn parseField(p: *Parser, kind: ast.TypeKind, item: []const u8, line: u32, col: u32) ?ast.Field {
+    var text = item;
+    const has_fields = kind == .@"struct" or kind == .class;
+    var f: ast.Field = .{ .name = "", .line = line, .col = col };
+    if (findBar(text)) |bar| {
+        f.desc = u.trim(text[bar + 1 ..]);
+        text = u.trim(text[0..bar]);
+    }
+    if (findAssign(text)) |eq| {
+        if (!has_fields) {
+            p.diags.err("E001", line, col, "only struct and class fields can have default values");
+            return null;
+        }
+        f.default = parseWholeExpr(p, u.trim(text[eq + 1 ..]), line, col) orelse return null;
+        text = u.trim(text[0..eq]);
+    }
+    if (std.mem.indexOfScalar(u8, text, ':') != null) {
+        p.diags.err("E001", line, col, u.fmt("`{s}`: the type comes first, as in `int hp`", .{text}));
+        return null;
+    }
+    const nt = splitTypeName(text) orelse {
+        p.diags.err("E001", line, col, u.fmt("expected {s}, got `{s}`", .{ if (kind == .@"enum") "a name" else "`Type name`", text }));
+        return null;
+    };
+    f.name = nt.name;
+    f.ty = nt.ty;
+    if (kind == .@"enum" and nt.ty != null) {
+        p.diags.err("E001", line, col, u.fmt("enum values have no type: write just `{s}`", .{f.name}));
+        return null;
+    }
+    if (has_fields and nt.ty == null) {
+        p.diags.err("E001", line, col, u.fmt("{s} field `{s}` needs a type: `Type {s}`", .{ @tagName(kind), f.name, f.name }));
+        return null;
+    }
+    return f;
+}
+
+/// `class Name {` ... `}`: fields, written as in a struct (one per line, or
+/// separated by commas), and methods, written as functions. A method gets the
+/// object as its first parameter, `self`, and becomes the function
+/// `Name_method` in `fns`. There is no constructor: an object is made with
+/// `Name{ field: value }`, like a struct.
+fn parseClass(p: *Parser, t: []const u8, col: u32, fns: *std.ArrayList(ast.Fn)) ?ast.TypeDecl {
+    const line = p.lineNo();
+    var s = u.trim(t["class".len..]);
+    var n: usize = 0;
+    while (n < s.len and u.isIdentChar(s[n])) n += 1;
+    const name = s[0..n];
+    s = u.trim(s[n..]);
+    if (name.len == 0 or s.len == 0 or s[0] != '{') {
+        p.err(col, "expected `class Name {`");
+        p.i += 1;
+        return null;
+    }
+    const what = u.fmt("`class {s}`", .{name});
+    var fields: std.ArrayList(ast.Field) = .empty;
+    var parts: std.ArrayList([]const u8) = .empty;
+    // fields on the line of the head: `class Point { int x, int y }`
+    const head_rest = u.trim(s[1..]);
+    const one_line = findTopChar(head_rest, '}');
+    splitItems(if (one_line) |c| head_rest[0..c] else head_rest, &parts);
+    for (parts.items) |it| if (parseField(p, .class, it, line, col)) |f| u.append(ast.Field, &fields, f);
+    p.i += 1;
+    if (one_line == null) while (true) {
+        if (p.i >= p.lines.len) {
+            p.unclosed(line, what, null);
+            break;
+        }
+        const raw = p.code[p.i];
+        const b = u.trim(stripComment(raw));
+        const bcol = firstCol(raw);
+        if (b.len == 0) {
+            p.i += 1;
+            continue;
+        }
+        if (b[0] == '}') {
+            p.i += 1;
+            p.closedAt(line, what, p.lineNo() - 1);
+            break;
+        }
+        if (b[b.len - 1] == '{') {
+            const starts = topLevelStart(b, false);
+            // a method is indented inside the class: a function at the class's own column comes after it
+            if (starts != null and (!u.eql(starts.?, "a function") or bcol <= col)) {
+                p.unclosed(line, what, .{ .line = p.lineNo(), .col = bcol, .kind = starts.? });
+                break;
+            }
+            // a method
+            const mline = p.lineNo();
+            var f = parseFn(p, b, bcol) orelse continue;
+            for (f.params) |prm| if (u.eql(prm.name, "self")) {
+                p.diags.err("E007", mline, bcol, u.fmt("`self` is always the first parameter of a method (the `{s}` it is called on); leave it out", .{name}));
+            };
+            const params = u.gpa.alloc(ast.Param, f.params.len + 1) catch u.oom();
+            params[0] = .{ .name = "self", .ty = name, .line = mline, .col = bcol };
+            @memcpy(params[1..], f.params);
+            f.params = params;
+            f.method = f.name;
+            f.name = u.fmt("{s}_{s}", .{ name, f.name });
+            u.append(ast.Fn, fns, f);
+            continue;
+        }
+        if (topLevelStart(b, false)) |starts| {
+            p.unclosed(line, what, .{ .line = p.lineNo(), .col = bcol, .kind = starts });
+            break;
+        }
+        parts = .empty;
+        splitItems(b, &parts);
+        for (parts.items) |it| if (parseField(p, .class, it, p.lineNo(), bcol)) |f| u.append(ast.Field, &fields, f);
+        p.i += 1;
+    };
+    return .{ .kind = .class, .name = name, .fields = fields.items, .line = line, .col = col };
 }
 
 /// `match value {` ... cases ... `}`; the `match` line is current.
@@ -1838,6 +2342,12 @@ fn parseMatch(p: *Parser, t: []const u8, line: u32, col: u32) ?ast.Match {
         }
         if (u.eql(ct, "}")) {
             p.i += 1;
+            p.closedAt(line, "the `match`", cline);
+            return .{ .value = value, .cases = cases.items, .line = line, .col = col };
+        }
+        // `variant {` looks like `name {`, so only `int f() {`, `struct`, ... end a `match`
+        if (topLevelStart(ct, true)) |kind| {
+            p.unclosed(line, "the `match`", .{ .line = cline, .col = ccol, .kind = kind });
             return .{ .value = value, .cases = cases.items, .line = line, .col = col };
         }
         if (ct[ct.len - 1] != '{') {
@@ -1861,10 +2371,12 @@ fn parseMatch(p: *Parser, t: []const u8, line: u32, col: u32) ?ast.Match {
             p.diags.err("E001", cline, ccol, u.fmt("expected a variant name, got `{s}`", .{name}));
         }
         p.i += 1;
+        p.match_depth += 1;
         const body = parseBlock(p, cline, u.fmt("the `{s}` case", .{name}), .none);
+        p.match_depth -= 1;
         u.append(ast.Case, &cases, .{ .name = name, .bind = bind, .body = body, .line = cline, .col = ccol });
     }
-    p.diags.err("E001", line, col, "missing `}` to close the `match`");
+    p.unclosed(line, "the `match`", null);
     return null;
 }
 
@@ -1902,7 +2414,7 @@ fn parseWhile(p: *Parser, after: []const u8, line: u32, col: u32) ?ast.While {
     }
     var cond: ?ast.Cond = null;
     if (cond_text.len == 0) {
-        // `while {` is `while true {`: loop until `break` or `return`
+        // `while {` is `while true {`: loop until `X` or `<-`
         cond = .{ .expr = .{ .kind = .boolean, .text = "true" } };
     } else if (cond_text[0] == '|') {
         const prose = u.trim(cond_text[1..]);
@@ -1967,37 +2479,56 @@ fn parseFor(p: *Parser, after: []const u8, line: u32, col: u32) ?ast.For {
     return .{ .name = name, .iter = iter orelse return null, .range_end = end, .body = body, .line = line, .col = col };
 }
 
-/// `import "path/file.yum"` or `import name` (the file `name.yum` next to this one).
+/// `import NAME: PATH` (`import abc: abc.yum`, used as `abc.triangle`) or
+/// `import: PATH` (a silent import: the names are used as they are). The path
+/// is the rest of the line, relative to this file, without quotes.
 fn parseImport(p: *Parser, t: []const u8, col: u32) ?ast.Import {
-    const rest = dropSemicolon(u.trim(t["import".len..]));
-    const bad = "expected `import abc.yum`, `import \"lib/abc.yum\"` or `import abc`";
+    const head = importHead(dropSemicolon(t)) orelse {
+        // `import abc abc.yum`, `import abc.yum`, `import abc`: written another way
+        const rest = dropSemicolon(u.trim(t["import".len..]));
+        var path = std.mem.trim(u8, rest, "\"");
+        var name: ?[]const u8 = null;
+        if (std.mem.indexOfAny(u8, path, " \t")) |sp| {
+            const first = path[0..sp];
+            var ident = first.len > 0 and u.isIdentStart(first[0]);
+            for (first) |ch| ident = ident and u.isIdentChar(ch);
+            if (ident) {
+                name = first;
+                path = std.mem.trim(u8, u.trim(path[sp..]), "\"");
+            }
+        }
+        if (path.len > 0 and !u.endsWith(path, ".yum")) path = u.fmt("{s}.yum", .{path});
+        const stem = std.fs.path.stem(path);
+        var ok = stem.len > 0 and u.isIdentStart(stem[0]);
+        for (stem) |ch| ok = ok and u.isIdentChar(ch);
+        const shown = name orelse if (ok) stem else "name";
+        if (path.len == 0) {
+            p.err(col, "expected `import NAME: PATH`, as in `import abc: abc.yum`, or `import: PATH` to use the names without a name");
+        } else p.err(col, u.fmt("write `import {s}: {s}` and use the file's names as `{s}.something`, or `import: {s}` to use them as they are", .{ shown, path, shown, path }));
+        return null;
+    };
+    const path = parseImportPath(p, head.path, col) orelse return null;
+    return .{ .name = head.name orelse "", .silent = head.name == null, .path = path, .line = p.lineNo(), .col = col };
+}
+
+/// The path of an import: the rest of the line, as it is (spaces included),
+/// ending in `.yum`. No quotes.
+fn parseImportPath(p: *Parser, rest: []const u8, col: u32) ?[]const u8 {
     if (rest.len == 0) {
-        p.err(col, bad);
+        p.err(col, "expected the path of a .yum file after the `:`, as in `import abc: abc.yum`");
         return null;
     }
     if (rest[0] == '"') {
-        if (rest.len < 3 or rest[rest.len - 1] != '"' or std.mem.indexOfScalar(u8, rest[1 .. rest.len - 1], '"') != null) {
-            p.err(col, bad);
-            return null;
-        }
-        const path = rest[1 .. rest.len - 1];
-        if (!u.endsWith(path, ".yum")) {
-            p.err(col, u.fmt("`{s}` is not a .yum file; only Yum files can be imported (use `deps` in .yumconfig for libraries)", .{path}));
-            return null;
-        }
-        return .{ .path = path, .line = p.lineNo(), .col = col };
-    }
-    // `import abc.yum` (a path without quotes) or `import abc` (the same as `abc.yum`)
-    for (rest) |ch| if (!u.isIdentChar(ch) and ch != '.' and ch != '/' and ch != '-') {
-        p.err(col, bad);
-        return null;
-    };
-    if (u.endsWith(rest, ".yum")) return .{ .path = rest, .line = p.lineNo(), .col = col };
-    if (std.mem.indexOfScalar(u8, rest, '.') != null) {
-        p.err(col, u.fmt("`{s}` is not a .yum file; only Yum files can be imported (use `deps` in .yumconfig for libraries)", .{rest}));
+        p.err(col, u.fmt("an import path has no quotes, even with spaces in it: write `{s}`", .{std.mem.trim(u8, rest, "\"")}));
         return null;
     }
-    return .{ .path = u.fmt("{s}.yum", .{rest}), .line = p.lineNo(), .col = col };
+    if (!u.endsWith(rest, ".yum")) {
+        if (std.mem.indexOfScalar(u8, std.fs.path.basename(rest), '.') == null) {
+            p.err(col, u.fmt("write the whole file name: `{s}.yum`", .{rest}));
+        } else p.err(col, u.fmt("`{s}` is not a .yum file; only Yum files can be imported (use `deps` in .yumconfig for libraries)", .{rest}));
+        return null;
+    }
+    return rest;
 }
 
 test "no assignment in conditions, ambiguous precedence, import paths" {
@@ -2007,11 +2538,27 @@ test "no assignment in conditions, ambiguous precedence, import paths" {
     const T = std.testing;
 
     var d: ast.Diags = .{};
-    const file = parse("t.yum", "import abc.yum\nimport \"lib/x.yum\"\nimport mathx\nmain {\n    xs := [1];\n    if xs.len == 1 && \"a = b\" == \"a = b\" {\n        print(xs.len);\n    }\n}\n", &d);
+    const file = parse("t.yum", "import abc: abc.yum\nimport x : lib/x.yum\nimport pics: my pictures/pics.yum\nimport: ../m.yum\npriv LIMIT :: 3;\npriv int helper() {\n    <- 1;\n}\nint open() {\n    <- 2;\n}\npriv struct P { int x }\nmain {\n    xs := [1];\n    if xs.len == 1 && \"a = b\" == \"a = b\" {\n        print(xs.len);\n    }\n}\n", &d);
     try T.expectEqual(@as(usize, 0), d.list.items.len);
     try T.expectEqualStrings("abc.yum", file.imports[0].path);
     try T.expectEqualStrings("lib/x.yum", file.imports[1].path);
-    try T.expectEqualStrings("mathx.yum", file.imports[2].path);
+    try T.expectEqualStrings("my pictures/pics.yum", file.imports[2].path);
+    try T.expectEqualStrings("../m.yum", file.imports[3].path);
+    try T.expectEqualStrings("abc", file.imports[0].name);
+    try T.expectEqualStrings("x", file.imports[1].name);
+    try T.expectEqualStrings("pics", file.imports[2].name);
+    try T.expect(file.imports[3].silent and !file.imports[0].silent);
+    // `priv` marks only the declaration on its line
+    try T.expect(file.consts[0].is_priv);
+    try T.expect(file.fns[0].is_priv and !file.fns[1].is_priv and !file.fns[2].is_priv);
+    try T.expect(file.types[0].is_priv);
+
+    // `import NAME: PATH` or `import: PATH`, the path ending in .yum, without quotes
+    for ([_][]const u8{ "import abc.yum", "import \"lib/x.yum\"", "import abc", "import abc abc.yum", "import x: \"lib/x.yum\"", "import m: mathx", "import abc: abc.txt", "import:", "silent import abc.yum", "priv import: x.yum" }) |line| {
+        var d2: ast.Diags = .{};
+        _ = parse("t.yum", u.fmt("{s}\nmain {{\n    print(1);\n}}\n", .{line}), &d2);
+        try T.expectEqual(@as(usize, 1), d2.list.items.len);
+    }
 
     // assigning where a value is expected is an error, and `=` is not a comparison
     for ([_][]const u8{ "if x = 3 {", "if n += 1 {", "while n++ > 2 {", "if n == 3 and n *= 2 {", "if n == 1 && n :: 2 {" }) |head| {
@@ -2049,7 +2596,7 @@ test "optional types and orelse" {
     const emit = @import("emit.zig");
 
     var d: ast.Diags = .{};
-    const file = parse("t.yum", "?int find([int] xs, int want) {\n    for i in 0..xs.len {\n        if xs[i] == want {\n            i;\n        }\n    }\n    null;\n}\n\nmain {\n    xs := [4, 8];\n    ?int none = null;\n    print(find(xs, 8) orelse -1);\n    if none == null {\n        print(none orelse find(xs, 4) orelse 0);\n    }\n}\n", &d);
+    const file = parse("t.yum", "?int find([int] xs, int want) {\n    for i in 0..xs.len {\n        if xs[i] == want {\n            <- i;\n        }\n    }\n    <- null;\n}\n\nmain {\n    xs := [4, 8];\n    ?int none = null;\n    print(find(xs, 8) orelse -1);\n    if none == null {\n        print(none orelse find(xs, 4) orelse 0);\n    }\n}\n", &d);
     check.resolve(file, .{}, &d);
     check.check(file, .{}, &d);
     for (d.list.items) |it| std.debug.print("{s} {s}\n", .{ it.code, it.msg });

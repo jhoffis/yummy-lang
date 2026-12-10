@@ -21,23 +21,23 @@ struct Task {
         append(names, left[best].name);
         remove(left, best);
     }
-    names;
+    <- names;
 }
 
 int median([int] xs) {
     if len(xs) == 0 {
-        0;
+        <- 0;
     }
     ordered := xs;
     sort(ordered);
-    ordered[len(ordered) / 2];
+    <- ordered[len(ordered) / 2];
 }
 
 int middle(int a, int b, int c) {
     law middle(a, b, c) >= min(a, min(b, c));
     law middle(a, b, c) <= max(a, max(b, c));
     law middle(a, a, b) == a;
-    median([a, b, c]);
+    <- median([a, b, c]);
 }
 
 str show([int] xs) {
@@ -45,7 +45,7 @@ str show([int] xs) {
     for x in xs {
         append(parts, str(x));
     }
-    "[" + join(parts, " ") + "]";
+    <- "[" + join(parts, " ") + "]";
 }
 
 main {

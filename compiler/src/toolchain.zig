@@ -43,9 +43,12 @@ fn findTool(target: []const u8) ?Tool {
     return null;
 }
 
-/// The first program of `t` that runs on this machine.
+/// The first program of `t` that is on this machine: looked up on PATH, and
+/// only started (to print its version) when the environment is not known.
 fn probe(t: Tool) ?[]const u8 {
     for (t.exes) |exe| {
+        if (u.onPath(exe) != null) return exe;
+        if (u.environ != null) continue;
         const r = u.run(&.{ exe, t.probe }) catch continue;
         if (r.ok) return exe;
     }

@@ -38,13 +38,6 @@ pub const Interval = struct {
         return r;
     }
 
-    /// a ⊆ b
-    fn within(a: Interval, b: Interval) bool {
-        if (a.isEmpty()) return true;
-        const lo_ok = a.lo > b.lo or (a.lo == b.lo and (b.lo_in or !a.lo_in));
-        const hi_ok = a.hi < b.hi or (a.hi == b.hi and (b.hi_in or !a.hi_in));
-        return lo_ok and hi_ok;
-    }
 
     pub fn describe(i: Interval) []const u8 {
         if (i.lo == i.hi) return u.fmt("== {d}", .{i.lo});

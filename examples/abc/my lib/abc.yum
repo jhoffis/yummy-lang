@@ -1,17 +1,7 @@
 // The library half of the abc example: `main.yum` imports this file.
-// Everything in an imported file shares one namespace with the importer.
+// The importer uses these names through its import name: `abc.triangle`.
 
 LETTERS :: 26;
-
-// 1 + 2 + ... + n
-int triangle(int n) {
-    law triangle(n) == triangle(n - 1) + n given n > 0 && n < 1000;
-    total := 0;
-    for i in 1..n + 1 {
-        total += i;
-    }
-    total;
-}
 
 // the first n letters of the alphabet as numbers: 1 is a, 2 is b, ...
 [int] first_letters(int n) {
@@ -19,20 +9,15 @@ int triangle(int n) {
     for i in 1..min(n, LETTERS) + 1 {
         append(out, i);
     }
-    out;
-}
-
-// is the list as long as the alphabet? (a lone `=` as a whole statement would assign: compare with `==` there)
-bool is_full([int] letters) {
-    letters.len == LETTERS;
+    <- out;
 }
 
 // where `want` first appears in the list, or null when it doesn't (?int may be null)
 ?int index_of([int] xs, int want) {
     for i in 0..xs.len {
         if xs[i] == want {
-            i;
+            <- i;
         }
     }
-    null;
+    <- null;
 }

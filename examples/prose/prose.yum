@@ -20,7 +20,7 @@ u32 grow(int plants, weeks) {
         count += inc;
         days += 7;
     }
-    count;               // a value alone on a line returns it
+    <- count;               // `<-` returns the value
 }
 
 main {

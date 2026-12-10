@@ -1,0 +1,85 @@
+// Classes with methods, objects on the heap, free, destroy and defer.
+// No `|` lines: no AI, no cost.
+
+class Counter {
+    str name
+    int count = 0
+
+    bump() {
+        self.count++;
+    }
+
+    int get() {
+        <- self.count;
+    }
+}
+
+class Node {
+    int value
+    ?Node next             | the node after this one, if any
+    [Node] kids
+
+    add(Node kid) {
+        append(self.kids, kid);
+    }
+
+    int sum() {
+        total := self.value;
+        for kid in self.kids {
+            total += kid.sum();
+        }
+        <- total;
+    }
+}
+
+int chain_length(?Node head) {
+    n := 0;
+    at := head;
+    while node := at {
+        n++;
+        at = node.next;
+    }
+    <- n;
+}
+
+int doubled(int x) {
+    defer print("doubled", x);
+    if x < 0 {
+        <- 0;
+    }
+    <- x * 2;
+}
+
+main() {
+    defer print("bye");
+
+    c := Counter{ name: "clicks" };
+    defer free c;              // only this object
+    c.bump();
+    c.bump();
+    print(c.name, c.get());
+
+    root := Node{ value: 1 };
+    a := Node{ value: 2 };
+    b := Node{ value: 3, next: a };
+    root.add(a);
+    root.add(b);
+    a.next = root;             // a cycle: destroy still frees each object once
+    print("sum", root.sum());
+    print("chain", chain_length(b));
+
+    ?Node spare = Node{ value: 9 };
+    free spare;
+
+    for i in 0..3 {
+        defer print("end of turn", i);
+        if i == 1 {
+            U
+        }
+        print("turn", i);
+    }
+    print(doubled(-1));
+    print(doubled(4));
+
+    destroy root;              // root, a and b: everything root reaches
+}

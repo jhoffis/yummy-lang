@@ -11,6 +11,8 @@ const std = @import("std");
 const u = @import("util.zig");
 const ast = @import("ast.zig");
 const canon = @import("canon.zig");
+const refs = @import("refs.zig");
+const lower = @import("lower.zig");
 const emit = @import("emit.zig");
 const Config = @import("config.zig").Config;
 
@@ -32,6 +34,10 @@ var used_types: std.ArrayList([]const u8) = .empty;
 
 /// The program uses a text builtin: the `types` section gets their runtime.
 var used_text: bool = false;
+
+/// The program calls `free` or `destroy`: the `types` section gets the
+/// functions that free objects (MemOut).
+var used_mem: bool = false;
 
 // ---- names and types --------------------------------------------------------------
 
@@ -132,8 +138,19 @@ pub fn cType(file: ast.File, t: []const u8) []const u8 {
     if (u.eql(b, "never") or u.eql(b, "void")) return "void";
     if (u.eql(b, "bool")) return "bool";
     if (ast.isSizedInt(b)) return u.fmt("{s}int{s}_t", .{ if (b[0] == 'u') "u" else "", b[1..] });
-    if (ast.findType(file, b)) |td| if (td.kind == .@"opaque" and td.is_extern) return u.fmt("{s} *", .{b});
+    if (ast.findType(file, b)) |td| if ((td.kind == .@"opaque" and td.is_extern) or td.kind == .class) return u.fmt("{s} *", .{b});
     return b;
+}
+
+/// Every line of `text` with `pad` before it (empty lines stay empty).
+fn indentText(text: []const u8, pad: []const u8) []const u8 {
+    var s: u.Str = .empty;
+    for (u.splitLines(u.trimRight(text))) |l| {
+        if (l.len > 0) u.put(&s, pad);
+        u.put(&s, l);
+        u.put(&s, "\n");
+    }
+    return s.items;
 }
 
 /// `Type name`, with no space after a `*`.
@@ -180,6 +197,7 @@ fn zeroExpr(file: ast.File, t: []const u8, depth: usize) []const u8 {
     const td = ast.findType(file, b) orelse return "0";
     return switch (td.kind) {
         .@"opaque" => if (td.is_extern) "NULL" else u.fmt("({s}){{0}}", .{b}),
+        .class => "NULL",
         .@"enum" => u.fmt("{s}_{s}", .{ td.name, td.fields[0].name }),
         .@"union" => u.fmt("({s}){{0}}", .{td.name}),
         .@"struct" => blk: {
@@ -210,6 +228,8 @@ pub const Cx = struct {
     statement: bool = false,
     /// Source line of the statement being compiled (0: none).
     line: u32 = 0,
+    /// The compiled `defer`s a `return` here runs, the next to run first.
+    exit_defers: []const u8 = "",
 
     /// Where the statement being compiled is in the Yum source, as a C string
     /// that starts a message: `"hello.yum line 12: "`.
@@ -264,10 +284,12 @@ pub const Cx = struct {
         return tmp;
     }
 
-    /// What a statement does when the call before it failed.
+    /// What a statement does when the call before it failed: the `defer`s
+    /// that are waiting run first, as on any `return`.
     fn onFail(cx: *Cx) []const u8 {
-        if (cx.in_main) return u.fmt("return yum_exit({s});", .{cx.where()});
-        return cx.on_fail;
+        const ret = if (cx.in_main) u.fmt("return yum_exit({s});", .{cx.where()}) else cx.on_fail;
+        if (cx.exit_defers.len == 0) return ret;
+        return u.fmt("{{\n{s}    {s}\n}}", .{ indentText(cx.exit_defers, "    "), ret });
     }
 
     fn failing(cx: *Cx, text: []const u8, ret: []const u8, top: bool) []const u8 {
@@ -413,11 +435,16 @@ pub const Cx = struct {
                 const bt = baseType(cx.typeOf(base));
                 if (u.eql(e.op, "len") and isList(bt)) return u.fmt("({s}).len", .{cx.expr(base)});
                 if (u.eql(e.op, "len") and u.eql(bt, "str")) return u.fmt("(int64_t)strlen({s})", .{cx.expr(base)});
+                // an object is a pointer
+                if (ast.isClass(bt)) return u.fmt("{s}->{s}", .{ cx.expr(base), ident(e.op) });
                 return u.fmt("{s}.{s}", .{ cx.expr(base), ident(e.op) });
             },
             .struct_lit => {
                 const td = ast.findType(cx.z.file, e.op) orelse return u.fmt("({s}){{0}}", .{e.op});
-                return cx.structLit(td.*, e.fields, 0);
+                const lit = cx.structLit(td.*, e.fields, 0);
+                // an object of a class lives on the heap until `free` or `destroy`
+                if (td.kind == .class) return u.fmt("(({s} *)yum_copy(&{s}, sizeof({s})))", .{ td.name, lit, td.name });
+                return lit;
             },
             .list => return cx.listLit(e, null),
             .index => {
@@ -558,6 +585,13 @@ pub const Cx = struct {
         if (u.eql(name, "len")) return if (isList(at)) u.fmt("({s}).len", .{a}) else u.fmt("(int64_t)strlen({s})", .{a});
         if (u.eql(name, "abs")) return if (isFloat(at)) u.fmt("fabs({s})", .{a}) else u.fmt("({s})yum_abs_i({s})", .{ cx.ct(at), a });
         if (u.eql(name, "assert")) return u.fmt("if (!({s})) yum_panic({s} \"assert failed: {s}\")", .{ a, cx.where(), emit.escape(arg.text) });
+        if (u.eql(name, "free") or u.eql(name, "destroy")) {
+            // the functions are generated in the `types` section (MemOut)
+            used_mem = true;
+            const fun = if (u.eql(name, "free")) "yum_release_" else "yum_destroy_";
+            if (isOpt(at)) return u.fmt("({{ {s} yum_fo = {s}; if (yum_fo.has) {s}{s}(yum_fo.value); }})", .{ cx.ct(at), a, fun, at[1..] });
+            return u.fmt("{s}{s}({s})", .{ fun, at, a });
+        }
         return null;
     }
 
@@ -650,6 +684,8 @@ pub const Cx = struct {
 const Emitter = struct {
     cx: Cx,
     filler: []const []const u8,
+    /// Prose that needed no hole (lower.zig).
+    lowered: usize = 0,
     /// A `return` without a value of its own.
     bare: []const u8 = "return;",
     out: u.Str = .empty,
@@ -658,8 +694,24 @@ const Emitter = struct {
     /// Yum line of the statement being compiled: its first line of code gets a
     /// `// L<n>` tag (see emit.zig), which `yumc debug` turns into `#line`.
     mark: u32 = 0,
+    /// The blocks being compiled, innermost last, with their `defer`s.
+    frames: std.ArrayList(Frame) = .empty,
+
+    /// A block. C has no `defer`: each one's compiled body is written again
+    /// wherever the block is left (its end, a `<-`, an `X` or `U`, an error
+    /// passed on), the last one first.
+    const Frame = struct {
+        defers: std.ArrayList([]const u8) = .empty,
+        /// A loop body: where `X` and `U` stop running `defer`s.
+        loop: bool,
+    };
 
     fn line(em: *Emitter, depth: usize, text: []const u8) void {
+        if (std.mem.indexOfScalar(u8, text, '\n')) |nl| {
+            em.line(depth, text[0..nl]);
+            em.line(depth, text[nl + 1 ..]);
+            return;
+        }
         for (0..depth) |_| u.put(&em.out, "    ");
         u.put(&em.out, text);
         if (em.mark != 0 and text.len > 0 and !u.startsWith(text, "//") and text[0] != '#' and text[text.len - 1] != '\\') {
@@ -689,34 +741,89 @@ const Emitter = struct {
 
     fn newHole(em: *Emitter, kind: emit.HoleKind, text: []const u8, src_line: u32) *Hole {
         const id = u.fmt("{s}.{d}", .{ em.f().name, em.holes.items.len + 1 });
-        u.append(Hole, &em.holes, .{ .id = id, .kind = kind, .text = canon.stripFiller(text, em.filler), .line = src_line });
+        u.append(Hole, &em.holes, .{ .id = id, .kind = kind, .text = canon.stripFiller(text, em.filler), .line = src_line, .refs = emit.holeRefs(&em.cx.z, text, .c) });
         return &em.holes.items[em.holes.items.len - 1];
     }
 
-    fn returnsHere(em: *Emitter, s: ast.Stmt) bool {
-        return s == .call and ast.callIsReturn(em.cx.z.file, em.f(), s.call);
+    fn block(em: *Emitter, stmts: []const ast.Stmt, depth: usize) void {
+        em.blockIn(stmts, depth, false);
     }
 
-    fn block(em: *Emitter, stmts: []const ast.Stmt, depth: usize) void {
+    /// A block; `loop`: a loop's body.
+    fn blockIn(em: *Emitter, stmts: []const ast.Stmt, depth: usize, loop: bool) void {
         const mark = em.cx.z.scope.items.len;
         defer em.cx.z.scope.shrinkRetainingCapacity(mark);
+        u.append(Frame, &em.frames, .{ .loop = loop });
+        defer {
+            _ = em.frames.pop();
+            em.cx.exit_defers = em.defersFrom(0);
+        }
         for (stmts) |s| {
             em.stmt(s, depth);
-            if (s == .ret or s == .@"break" or s == .@"continue" or em.returnsHere(s)) break;
+            // `<-`, `X` and `U` ran the defers themselves
+            if (s == .ret or s == .@"break" or s == .@"continue") return;
         }
+        em.runDefers(em.frames.items.len - 1, depth);
+    }
+
+    /// The compiled `defer`s of the blocks from `from` to the innermost, in
+    /// the order they run: the last one first.
+    fn defersFrom(em: *Emitter, from: usize) []const u8 {
+        var s: u.Str = .empty;
+        var i = em.frames.items.len;
+        while (i > from) {
+            i -= 1;
+            const ds = em.frames.items[i].defers.items;
+            var k = ds.len;
+            while (k > 0) {
+                k -= 1;
+                u.put(&s, ds[k]);
+            }
+        }
+        return s.items;
+    }
+
+    fn runDefers(em: *Emitter, from: usize, depth: usize) void {
+        const text = em.defersFrom(from);
+        if (text.len == 0) return;
+        const saved = em.mark;
+        em.mark = 0;
+        em.line(depth, u.trimRight(text));
+        em.mark = saved;
+    }
+
+    /// The innermost loop body: what `X` and `U` leave.
+    fn loopFrame(em: *Emitter) usize {
+        var i = em.frames.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (em.frames.items[i].loop) return i;
+        }
+        return 0;
     }
 
     fn returnValue(em: *Emitter, v: ast.Expr, depth: usize) void {
-        const val = em.cx.returned(v, em.f().ret_type orelse "void");
+        const rt = em.f().ret_type orelse "void";
+        const val = em.cx.returned(v, rt);
         em.flush(depth);
-        em.line(depth, u.fmt("return {s};", .{val}));
+        if (em.cx.exit_defers.len == 0) {
+            em.line(depth, u.fmt("return {s};", .{val}));
+            return;
+        }
+        // the value first, then the defers
+        em.line(depth, u.fmt("{s} = {s};", .{ decl(em.cx.ct(baseType(rt)), "yum_ret"), val }));
+        em.runDefers(0, depth);
+        em.line(depth, "return yum_ret;");
     }
 
     /// The text of a condition; null for prose (a hole).
     fn condText(em: *Emitter, cond: ast.Cond) ?[]const u8 {
         return switch (cond) {
             .expr => |e| em.cx.expr(e),
-            .prose => null,
+            .prose => |t| if (lower.cond(&em.cx.z, t, em.filler)) |e| blk: {
+                em.lowered += 1;
+                break :blk em.cx.expr(e);
+            } else null,
         };
     }
 
@@ -759,6 +866,7 @@ const Emitter = struct {
             .@"while" => |w| w.line,
             .@"for" => |fo| fo.line,
             .match => |m| m.line,
+            .@"defer" => |d| d.line,
             else => em.cx.line,
         };
         em.mark = switch (s) {
@@ -770,38 +878,40 @@ const Emitter = struct {
                 if (it.has_block) {
                     const saved = em.out;
                     em.out = .empty;
-                    em.block(it.children, depth + 1);
+                    em.blockIn(it.children, depth + 1, true);
                     const children = em.out.items;
                     em.out = saved;
                     const h = em.newHole(.block, it.text, it.line);
                     h.children = children;
                     em.line(depth, u.fmt("// yum:fill {s}", .{h.id}));
+                } else if (lower.stmt(&em.cx.z, it.text, em.filler, it.line)) |code| {
+                    // a sentence yumc can compile itself: no hole, no AI
+                    em.lowered += 1;
+                    em.line(depth, u.fmt("// | {s}", .{refs.plain(it.text)}));
+                    em.stmt(code, depth);
                 } else {
                     const h = em.newHole(.stmt, it.text, it.line);
                     em.line(depth, u.fmt("// yum:fill {s}", .{h.id}));
                 }
             },
-            .hint => |h| em.line(depth, u.fmt("// § {s}", .{h.text})),
+            .hint => |h| em.line(depth, u.fmt("// § {s}", .{refs.plain(h.text)})),
             .explicit => |e| {
                 em.line(depth, u.fmt("// yum:L{d} explicit", .{e.line}));
                 for (emit.dedent(e.raw)) |l| em.line(if (l.len > 0) depth else 0, l);
             },
             .ret => |r| {
-                if (r.value) |v| em.returnValue(v, depth) else em.line(depth, em.bare);
+                if (r.value) |v| em.returnValue(v, depth) else {
+                    em.runDefers(0, depth);
+                    em.line(depth, em.bare);
+                }
             },
             .call => |c| {
-                if (em.returnsHere(s)) {
-                    const cp = u.gpa.create(ast.Call) catch u.oom();
-                    cp.* = c;
-                    em.returnValue(.{ .kind = .call, .text = c.name, .call = cp }, depth);
-                } else {
-                    em.cx.statement = true;
-                    const text = em.cx.call(c);
-                    em.cx.statement = false;
-                    em.flush(depth);
-                    em.line(depth, u.fmt("{s};", .{text}));
-                    em.check(depth);
-                }
+                em.cx.statement = true;
+                const text = em.cx.call(c);
+                em.cx.statement = false;
+                em.flush(depth);
+                em.line(depth, u.fmt("{s};", .{text}));
+                em.check(depth);
             },
             .attr => |a| em.line(depth, u.fmt("// ~ {s}: {s}", .{ a.key, a.value })),
             .law => |l| if (l.expr == null) {
@@ -839,7 +949,7 @@ const Emitter = struct {
                     em.line(depth + 1, u.fmt("if (!{s}.has) break;", .{some}));
                     em.line(depth + 1, u.fmt("{s} = {s}.value; (void){s};", .{ decl(em.cx.ct(payloadOf(ty)), ident(name)), some, ident(name) }));
                     u.append(emit.Var, &em.cx.z.scope, .{ .name = name, .ty = payloadOf(ty), .mutable = false });
-                    em.block(w.body, depth + 1);
+                    em.blockIn(w.body, depth + 1, true);
                     em.line(depth, "}");
                     return;
                 }
@@ -849,12 +959,29 @@ const Emitter = struct {
                     em.flush(depth + 1);
                     em.line(depth + 1, u.fmt("if (!({s})) break;", .{text.?}));
                 } else em.condLines(w.cond, text, w.line, depth, "while (", ") {");
-                em.block(w.body, depth + 1);
+                em.blockIn(w.body, depth + 1, true);
                 em.line(depth, "}");
             },
             .@"for" => |fo| em.forStmt(fo, depth),
-            .@"break" => em.line(depth, "break;"),
-            .@"continue" => em.line(depth, "continue;"),
+            .@"break" => {
+                em.runDefers(em.loopFrame(), depth);
+                em.line(depth, "break;");
+            },
+            .@"continue" => {
+                em.runDefers(em.loopFrame(), depth);
+                em.line(depth, "continue;");
+            },
+            .@"defer" => |d| {
+                // compiled once here, written where the block is left
+                const saved = em.out;
+                em.out = .empty;
+                em.block(d.body, 0);
+                const body = em.out.items;
+                em.out = saved;
+                em.line(depth, u.fmt("// defer (line {d}): runs where this block is left", .{d.line}));
+                u.append([]const u8, &em.frames.items[em.frames.items.len - 1].defers, body);
+                em.cx.exit_defers = em.defersFrom(0);
+            },
             .match => |m| em.matchStmt(m, depth),
         }
     }
@@ -943,7 +1070,7 @@ const Emitter = struct {
                 em.line(depth + 2, u.fmt("(void){s};", .{ident(fo.name)}));
             }
         }
-        em.block(fo.body, depth + 2);
+        em.blockIn(fo.body, depth + 2, true);
         em.line(depth + 1, "}");
         em.line(depth, "}");
     }
@@ -1040,13 +1167,13 @@ pub fn compileFn(file: ast.File, f: ast.Fn, filler: []const []const u8) Compiled
     // a C `main` gives the system a number
     if (u.eql(f.name, "main")) {
         em.line(1, "return 0;");
-    } else if (em.bare.len > "return;".len and !endsInReturn(file, f, f.body)) {
+    } else if (em.bare.len > "return;".len and !endsInReturn(f.body)) {
         // every path returned (a `match` over all cases, say), but C can't see that
         em.line(1, u.fmt("yum_panic(\"fn {s} ended without a value\");", .{f.name}));
     }
     em.line(0, "}");
     u.put(&em.out, em.laws_out.items);
-    return .{ .skeleton = em.out.items, .holes = em.holes.items };
+    return .{ .skeleton = em.out.items, .holes = em.holes.items, .lowered = em.lowered };
 }
 
 // ---- the compiler-owned sections ---------------------------------------------------
@@ -1082,15 +1209,15 @@ const TypeOut = struct {
             return;
         }
         if (isOpt(b)) {
-            o.need(b[1..], true);
+            o.need(b[1..], !ast.isClass(b[1..]));
             if (!o.seen(b)) u.put(&o.s, typedefOf(o.file, b, o.bare));
             return;
         }
         const td = ast.findType(o.file, b) orelse return;
-        if (!whole or (td.kind != .@"struct" and td.kind != .@"union")) return;
+        if (!whole or (td.kind != .@"struct" and td.kind != .@"union" and td.kind != .class)) return;
         if (o.seen(td.name)) return;
-        for (td.fields) |fd| if (fd.ty) |ft| o.need(ft, true);
-        if (td.kind == .@"struct") {
+        for (td.fields) |fd| if (fd.ty) |ft| o.need(ft, !ast.isClass(ft)); // an object is a pointer
+        if (td.kind == .@"struct" or td.kind == .class) {
             u.putf(&o.s, "\nstruct {s} {{\n", .{td.name});
             for (td.fields) |fd| {
                 if (fd.desc) |d| u.putf(&o.s, "    /* {s} */\n", .{d});
@@ -1138,7 +1265,7 @@ pub fn typesBody(file: ast.File, keep: ?[]const bool) []const u8 {
                     u.put(&o.s, " };\n");
                 }
             },
-            .@"struct", .@"union" => u.putf(&o.s, "typedef struct {s} {s};\n", .{ td.name, td.name }),
+            .@"struct", .@"union", .class => u.putf(&o.s, "typedef struct {s} {s};\n", .{ td.name, td.name }),
             .@"opaque" => {},
         }
     }
@@ -1189,8 +1316,160 @@ pub fn typesBody(file: ast.File, keep: ?[]const bool) []const u8 {
     var protos: u.Str = .empty;
     for (file.fns) |f| if (!f.is_extern and !u.eql(f.name, "main")) u.putf(&protos, "{s};\n", .{signature(file, f)});
     if (protos.items.len > 0) u.putf(&o.s, "\n{s}", .{protos.items});
+    if (used_mem) {
+        var m: MemOut = .{ .file = file };
+        u.put(&o.s, m.all());
+    }
     return o.s.items;
 }
+
+/// The C behind `free` and `destroy`. Per class: `yum_release_C` frees one
+/// object and the lists it holds (lists are values; other objects are not
+/// part of it), `yum_visit_C` finds the objects it points to, and
+/// `yum_destroy_C` frees everything reachable from one object, each once.
+/// Per type that holds a list or an object: `yum_drop_T` / `yum_reach_T`.
+const MemOut = struct {
+    file: ast.File,
+    protos: u.Str = .empty,
+    bodies: u.Str = .empty,
+    /// `drop T` / `reach T`: generated or queued.
+    done: std.ArrayList([]const u8) = .empty,
+    todo: std.ArrayList([]const u8) = .empty,
+    /// The types being looked into (a struct may hold a list of itself).
+    stack: std.ArrayList([]const u8) = .empty,
+
+    /// Does a `t` hold a list (`reach`: an object) by value, anywhere inside?
+    fn holds(o: *MemOut, t: []const u8, comptime reach: bool) bool {
+        const b = baseType(t);
+        if (ast.isClass(b)) return reach;
+        if (elemOf(b)) |e| return if (reach) o.holds(e, reach) else true;
+        if (isOpt(b)) return o.holds(b[1..], reach);
+        const td = ast.findType(o.file, b) orelse return false;
+        if (td.kind != .@"struct" and td.kind != .@"union") return false;
+        for (o.stack.items) |s| if (u.eql(s, b)) return false;
+        u.append([]const u8, &o.stack, b);
+        defer _ = o.stack.pop();
+        for (td.fields) |f| if (f.ty) |ft| if (o.holds(ft, reach)) return true;
+        return false;
+    }
+
+    /// The call that drops (frees the lists in) or reaches (finds the objects
+    /// in) the value at `place`, of type `t`; "" when there is nothing to do.
+    fn on(o: *MemOut, t: []const u8, place: []const u8, comptime reach: bool) []const u8 {
+        const b = baseType(t);
+        if (!o.holds(b, reach)) return "";
+        const key = u.fmt("{s} {s}", .{ if (reach) "reach" else "drop", b });
+        var known = false;
+        for (o.done.items) |d| if (u.eql(d, key)) {
+            known = true;
+        };
+        if (!known) {
+            u.append([]const u8, &o.done, key);
+            u.append([]const u8, &o.todo, key);
+        }
+        return if (reach) u.fmt("yum_reach_{s}(&{s}, yum_w);", .{ mangle(b), place }) else u.fmt("yum_drop_{s}(&{s});", .{ mangle(b), place });
+    }
+
+    fn line(s: *u.Str, text: []const u8) void {
+        if (text.len > 0) u.putf(s, "    {s}\n", .{text});
+    }
+
+    /// The fields of a struct or class at `yum_x->`.
+    fn fields(o: *MemOut, s: *u.Str, td: ast.TypeDecl, comptime reach: bool) void {
+        for (td.fields) |f| if (f.ty) |ft| line(s, o.on(ft, u.fmt("yum_x->{s}", .{ident(f.name)}), reach));
+    }
+
+    /// The function behind one `drop T` / `reach T`.
+    fn gen(o: *MemOut, key: []const u8) void {
+        const reach = u.startsWith(key, "reach ");
+        const b = key[std.mem.indexOfScalar(u8, key, ' ').? + 1 ..];
+        const sig = if (reach)
+            u.fmt("static inline void yum_reach_{s}({s}, yum_walk *yum_w)", .{ mangle(b), decl(cType(o.file, b), "*yum_x") })
+        else
+            u.fmt("static inline void yum_drop_{s}({s})", .{ mangle(b), decl(cType(o.file, b), "*yum_x") });
+        u.putf(&o.protos, "{s};\n", .{sig});
+        var s: u.Str = .empty;
+        if (ast.isClass(b)) {
+            u.putf(&s, "    yum_walk_add(yum_w, *yum_x, yum_visit_{s}, yum_release_{s});\n", .{ b, b });
+        } else if (elemOf(b)) |e| {
+            const each = if (reach) o.on(e, "yum_x->items[yum_i]", true) else o.on(e, "yum_x->items[yum_i]", false);
+            if (each.len > 0) u.putf(&s, "    for (int64_t yum_i = 0; yum_i < yum_x->len; yum_i++) {s}\n", .{each});
+            if (!reach) u.put(&s, "    free(yum_x->items);\n");
+        } else if (isOpt(b)) {
+            u.putf(&s, "    if (yum_x->has) {s}\n", .{if (reach) o.on(b[1..], "yum_x->value", true) else o.on(b[1..], "yum_x->value", false)});
+        } else if (ast.findType(o.file, b)) |td| {
+            if (td.kind == .@"union") {
+                for (td.fields) |f| if (f.ty) |ft| {
+                    const one = if (reach) o.on(ft, u.fmt("yum_x->as.{s}", .{ident(f.name)}), true) else o.on(ft, u.fmt("yum_x->as.{s}", .{ident(f.name)}), false);
+                    if (one.len > 0) u.putf(&s, "    if (yum_x->tag == {s}_{s}) {s}\n", .{ td.name, f.name, one });
+                };
+            } else if (reach) o.fields(&s, td.*, true) else o.fields(&s, td.*, false);
+        }
+        u.putf(&o.bodies, "{s} {{\n{s}}}\n", .{ sig, s.items });
+    }
+
+    fn all(o: *MemOut) []const u8 {
+        var classes: u.Str = .empty;
+        for (o.file.types) |td| if (td.kind == .class) {
+            const n = td.name;
+            u.putf(&o.protos, "static inline void yum_release_{s}(void *yum_p);\nstatic inline void yum_visit_{s}(void *yum_p, yum_walk *yum_w);\n", .{ n, n });
+            u.putf(&classes, "static inline void yum_release_{s}(void *yum_p) {{\n    {s} *yum_x = yum_p;\n", .{ n, n });
+            o.fields(&classes, td, false);
+            u.put(&classes, "    free(yum_x);\n}\n");
+            u.putf(&classes, "static inline void yum_visit_{s}(void *yum_p, yum_walk *yum_w) {{\n    {s} *yum_x = yum_p;\n", .{ n, n });
+            o.fields(&classes, td, true);
+            u.put(&classes, "    (void)yum_x; (void)yum_w;\n}\n");
+            u.putf(&classes, "static inline void yum_destroy_{s}({s} *yum_p) {{\n    yum_walk yum_w = {{0}};\n    yum_walk_add(&yum_w, yum_p, yum_visit_{s}, yum_release_{s});\n    yum_walk_run(&yum_w);\n}}\n", .{ n, n, n, n });
+        };
+        while (o.todo.items.len > 0) o.gen(o.todo.orderedRemove(0));
+        return u.fmt("{s}{s}{s}{s}", .{ mem_runtime, o.protos.items, o.bodies.items, classes.items });
+    }
+};
+
+/// Finding every object reachable from one (`destroy`): a worklist, and a
+/// set of the objects found so that each is freed once, cycles and all.
+const mem_runtime =
+    \\
+    \\/* free and destroy: compiled by yumc, not by the AI */
+    \\typedef struct yum_walk yum_walk;
+    \\typedef struct { void *p; void (*visit)(void *, yum_walk *); void (*release)(void *); } yum_job;
+    \\struct yum_walk { yum_job *jobs; int64_t len, cap; void **set; uint64_t set_cap; };
+    \\static inline uint64_t yum_walk_hash(void *yum_p) { uint64_t yum_h = (uint64_t)(uintptr_t)yum_p * 0x9E3779B97F4A7C15ull; return yum_h ^ (yum_h >> 29); }
+    \\static inline void yum_walk_add(yum_walk *yum_w, void *yum_p, void (*yum_visit)(void *, yum_walk *), void (*yum_release)(void *)) {
+    \\    if (!yum_p) return;
+    \\    if (2 * (uint64_t)(yum_w->len + 1) > yum_w->set_cap) {
+    \\        uint64_t yum_cap = yum_w->set_cap ? yum_w->set_cap * 2 : 64;
+    \\        void **yum_set = calloc(yum_cap, sizeof *yum_set);
+    \\        if (!yum_set) yum_panic("out of memory");
+    \\        for (int64_t yum_i = 0; yum_i < yum_w->len; yum_i++) {
+    \\            uint64_t yum_h = yum_walk_hash(yum_w->jobs[yum_i].p) & (yum_cap - 1);
+    \\            while (yum_set[yum_h]) yum_h = (yum_h + 1) & (yum_cap - 1);
+    \\            yum_set[yum_h] = yum_w->jobs[yum_i].p;
+    \\        }
+    \\        free(yum_w->set);
+    \\        yum_w->set = yum_set;
+    \\        yum_w->set_cap = yum_cap;
+    \\    }
+    \\    uint64_t yum_h = yum_walk_hash(yum_p) & (yum_w->set_cap - 1);
+    \\    while (yum_w->set[yum_h]) {
+    \\        if (yum_w->set[yum_h] == yum_p) return;
+    \\        yum_h = (yum_h + 1) & (yum_w->set_cap - 1);
+    \\    }
+    \\    yum_w->set[yum_h] = yum_p;
+    \\    if (yum_w->len == yum_w->cap) {
+    \\        yum_w->cap = yum_w->cap ? yum_w->cap * 2 : 16;
+    \\        yum_w->jobs = yum_grow(yum_w->jobs, (size_t)yum_w->cap * sizeof *yum_w->jobs);
+    \\    }
+    \\    yum_w->jobs[yum_w->len++] = (yum_job){ yum_p, yum_visit, yum_release };
+    \\}
+    \\static inline void yum_walk_run(yum_walk *yum_w) {
+    \\    for (int64_t yum_i = 0; yum_i < yum_w->len; yum_i++) yum_w->jobs[yum_i].visit(yum_w->jobs[yum_i].p, yum_w);
+    \\    for (int64_t yum_i = 0; yum_i < yum_w->len; yum_i++) yum_w->jobs[yum_i].release(yum_w->jobs[yum_i].p);
+    \\    free(yum_w->jobs);
+    \\    free(yum_w->set);
+    \\}
+    \\
+;
 
 /// The runtime every C program gets. Small, and `static inline`, so what a
 /// program doesn't use costs nothing.
@@ -1675,7 +1954,7 @@ test "compile a function to C" {
         \\    [int] hits
         \\}
         \\!int risky(int n) {
-        \\    n;
+        \\    <- n;
         \\}
         \\!Player hurt(Player p, u8 amount) {
         \\    q := p;
@@ -1685,7 +1964,7 @@ test "compile a function to C" {
         \\        q.hp = 0;
         \\    }
         \\    append(q.hits, q.hp);
-        \\    q;
+        \\    <- q;
         \\}
     ;
     var d: ast.Diags = .{};
@@ -1722,10 +2001,8 @@ test "compile a function to C" {
 }
 
 /// True if the last statement of `body` leaves the function.
-fn endsInReturn(file: ast.File, f: ast.Fn, body: []const ast.Stmt) bool {
-    if (body.len == 0) return false;
-    const last = body[body.len - 1];
-    return last == .ret or (last == .call and ast.callIsReturn(file, f, last.call));
+fn endsInReturn(body: []const ast.Stmt) bool {
+    return body.len > 0 and body[body.len - 1] == .ret;
 }
 
 fn isLiteral(e: ast.Expr) bool {

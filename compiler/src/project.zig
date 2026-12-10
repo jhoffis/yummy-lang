@@ -1,11 +1,14 @@
 //! A Yum program made of several files (SPEC.md section 4.5). The main file
 //! and every file it imports, directly or not, are parsed and merged into one
-//! ast.File: one namespace, compiled into one output file. Each file gets its
+//! ast.File, compiled into one output file. A file uses another through the
+//! name it imports it as (`abc.triangle`; see imports.zig). Each file gets its
 //! own range of line numbers, so diagnostics still point at the right file.
 const std = @import("std");
 const u = @import("util.zig");
 const ast = @import("ast.zig");
 const parser = @import("parser.zig");
+const imports = @import("imports.zig");
+const fill = @import("fill.zig");
 
 /// Parse `main_path` and everything it imports. Null if the main file can't
 /// be read; a missing imported file is a diagnostic (E032).
@@ -18,6 +21,8 @@ pub fn load(main_path: []const u8, d: *ast.Diags) ?ast.File {
     var consts: std.ArrayList(ast.Const) = .empty;
     var main_attrs: []ast.Attr = &.{};
     var main_source: []const u8 = "";
+    var units: std.ArrayList(imports.Unit) = .empty;
+    fill.begin();
 
     // breadth first, each file once (imports may form cycles)
     const Item = struct { path: []const u8, from: ?ast.Import };
@@ -35,7 +40,9 @@ pub fn load(main_path: []const u8, d: *ast.Diags) ?ast.File {
             return null;
         };
         const base: u32 = @intCast(lines.items.len);
-        const f = parser.parseAt(item.path, src, base, d);
+        var f = parser.parseAt(item.path, src, base, d);
+        // `@` lines become the Yum code written for them (fill.zig)
+        fill.expand(&f, item.path, d);
         u.append(ast.Source, &sources, .{ .path = item.path, .base = base, .count = @intCast(f.lines.len) });
         ast.sources = sources.items;
         for (f.lines) |l| u.append([]const u8, &lines, l);
@@ -59,8 +66,11 @@ pub fn load(main_path: []const u8, d: *ast.Diags) ?ast.File {
         for (f.consts) |x| u.append(ast.Const, &consts, x);
 
         const dir = std.fs.path.dirname(item.path) orelse ".";
+        var aliases: std.ArrayList(imports.Alias) = .empty;
+        defer u.append(imports.Unit, &units, .{ .path = item.path, .aliases = aliases.items });
         for (f.imports) |im| {
             const p = normalize(if (std.fs.path.isAbsolute(im.path)) im.path else u.fmt("{s}/{s}", .{ dir, im.path }));
+            if (!u.eql(p, item.path)) u.append(imports.Alias, &aliases, .{ .name = im.name, .silent = im.silent, .path = p, .line = im.line, .col = im.col });
             var seen = false;
             for (queue.items) |q| if (u.eql(q.path, p)) {
                 seen = true;
@@ -73,7 +83,7 @@ pub fn load(main_path: []const u8, d: *ast.Diags) ?ast.File {
         }
     }
 
-    return .{
+    var file: ast.File = .{
         .path = main_path,
         .source = main_source,
         .lines = lines.items,
@@ -83,6 +93,20 @@ pub fn load(main_path: []const u8, d: *ast.Diags) ?ast.File {
         .types = types.items,
         .consts = consts.items,
     };
+
+    // only a file that was read can be used through its import name (a
+    // missing one is already E032)
+    for (units.items) |*un| {
+        var kept: std.ArrayList(imports.Alias) = .empty;
+        for (un.aliases) |a| for (sources.items) |s| if (u.eql(s.path, a.path)) {
+            u.append(imports.Alias, &kept, a);
+            break;
+        };
+        un.aliases = kept.items;
+    }
+    imports.resolve(&file, units.items, d);
+    ast.noteClasses(file);
+    return file;
 }
 
 /// `./a/../b.yum` -> `b.yum`, kept relative so messages stay short.

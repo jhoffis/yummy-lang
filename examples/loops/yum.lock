@@ -14,34 +14,34 @@
     },
     {
       "name": "primes",
-      "hash": "4d5329a6759fb412",
+      "hash": "58a6dda53917c70b",
       "gen_hash": "c19a51261ba77eec",
-      "canon": "[int] primes(int limit) {1\n[int] found = []\nfor candidate in 2..limit {2\nprime := true\nfor d in 2..candidate {3\nif d * d > candidate {4\nbreak\n}4\nif candidate % d == 0 {4\nprime = false\nbreak\n}4\n}3\nif prime {3\nappend(found, candidate)\n}3\n}2\nfound\n}1\n",
-      "gen_canon": "[int] primes(int limit) {1\n[int] found = []\nfor candidate in 2..limit {2\nprime := true\nfor d in 2..candidate {3\nif d * d > candidate {4\nbreak\n}4\nif candidate % d == 0 {4\nprime = false\nbreak\n}4\n}3\nif prime {3\nappend(found, candidate)\n}3\n}2\nfound\n}1\n",
+      "canon": "[int] primes(int limit) {1\n[int] found = []\nfor candidate in 2..limit {2\nprime := true\nfor d in 2..candidate {3\nif d * d > candidate {4\nbreak\n}4\nif candidate % d == 0 {4\nprime = false\nbreak\n}4\n}3\nif prime {3\nappend(found, candidate)\n}3\n}2\nreturn found\n}1\n",
+      "gen_canon": "[int] primes(int limit) {1\n[int] found = []\nfor candidate in 2..limit {2\nprime := true\nfor d in 2..candidate {3\nif d * d > candidate {4\nbreak\n}4\nif candidate % d == 0 {4\nprime = false\nbreak\n}4\n}3\nif prime {3\nappend(found, candidate)\n}3\n}2\nreturn found\n}1\n",
       "gen_ctx": "71ebe515bf2d0c90"
     },
     {
       "name": "sum_odd",
-      "hash": "cf3a2e906f53abb2",
+      "hash": "25f6d23b9b2a0fa4",
       "gen_hash": "a0601336e10fe8d7",
-      "canon": "int sum_odd([int] nums) {1\ntotal := 0\nfor n in nums {2\nif n % 2 == 0 {3\ncontinue\n}3\ntotal += n\n}2\ntotal\n}1\n",
-      "gen_canon": "int sum_odd([int] nums) {1\ntotal := 0\nfor n in nums {2\nif n % 2 == 0 {3\ncontinue\n}3\ntotal += n\n}2\ntotal\n}1\n",
+      "canon": "int sum_odd([int] nums) {1\ntotal := 0\nfor n in nums {2\nif n % 2 == 0 {3\ncontinue\n}3\ntotal += n\n}2\nreturn total\n}1\n",
+      "gen_canon": "int sum_odd([int] nums) {1\ntotal := 0\nfor n in nums {2\nif n % 2 == 0 {3\ncontinue\n}3\ntotal += n\n}2\nreturn total\n}1\n",
       "gen_ctx": "71ebe515bf2d0c90"
     },
     {
       "name": "countdown",
-      "hash": "9ed234c7581535ed",
+      "hash": "a998b6f6b066228f",
       "gen_hash": "e74a6b5a8f8cf652",
-      "canon": "int countdown(int from) {1\nk := from\nticks := 0\nwhile true {2\nk -= 3\nticks += 1\nif k < 0 {3\nbreak\n}3\n}2\nticks\n}1\n",
-      "gen_canon": "int countdown(int from) {1\nk := from\nticks := 0\nwhile true {2\nk -= 3\nticks += 1\nif k < 0 {3\nbreak\n}3\n}2\nticks\n}1\n",
+      "canon": "int countdown(int from) {1\nk := from\nticks := 0\nwhile true {2\nk -= 3\nticks += 1\nif k < 0 {3\nbreak\n}3\n}2\nreturn ticks\n}1\n",
+      "gen_canon": "int countdown(int from) {1\nk := from\nticks := 0\nwhile true {2\nk -= 3\nticks += 1\nif k < 0 {3\nbreak\n}3\n}2\nreturn ticks\n}1\n",
       "gen_ctx": "71ebe515bf2d0c90"
     },
     {
       "name": "low_bits",
-      "hash": "4f2c0b9c1b8b125a",
+      "hash": "d419419b87f99857",
       "gen_hash": "9b52fb6ece7b22d6",
-      "canon": "u8 low_bits(u8 value, int bits) {1\nmask := (1 << bits) - 1\nvalue & mask\n}1\n",
-      "gen_canon": "u8 low_bits(u8 value, int bits) {1\nmask := (1 << bits) - 1\nvalue & mask\n}1\n",
+      "canon": "u8 low_bits(u8 value, int bits) {1\nmask := (1 << bits) - 1\nreturn value & mask\n}1\n",
+      "gen_canon": "u8 low_bits(u8 value, int bits) {1\nmask := (1 << bits) - 1\nreturn value & mask\n}1\n",
       "gen_ctx": "71ebe515bf2d0c90"
     },
     {

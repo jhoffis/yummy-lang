@@ -3,6 +3,8 @@ const std = @import("std");
 const u = @import("util.zig");
 const ast = @import("ast.zig");
 const canon = @import("canon.zig");
+/// `$name` references in prose (`refs` is taken: it names the holes of a call).
+const dollar = @import("refs.zig");
 const lockfile = @import("lock.zig");
 const backend = @import("backend.zig");
 const laws = @import("laws.zig");
@@ -260,7 +262,9 @@ pub fn cCommand(cfg: Config, src_path: []const u8, mode: CMode) []const u8 {
     const lib = cfg.kind == .lib and mode == .program;
     if (lib) {
         const base = std.fs.path.stem(src_path);
-        u.putf(&s, " -c {s} -o {s}/{s}.o && ar rcs {s}/lib{s}.a {s}/{s}.o", .{ cfg.outFile(), cfg.out, base, cfg.out, base, cfg.out, base });
+        // with `zig cc` there may be no `ar` on the machine (Windows): zig brings its own
+        const ar = if (u.startsWith(cc, "zig ")) "zig ar" else "ar";
+        u.putf(&s, " -c {s} -o {s}/{s}.o && {s} rcs {s}/lib{s}.a {s}/{s}.o", .{ cfg.outFile(), cfg.out, base, ar, cfg.out, base, cfg.out, base });
         return s.items;
     }
     u.putf(&s, " {s}", .{if (mode == .debug) debugFile(cfg) else cfg.outFile()});
@@ -474,13 +478,13 @@ pub fn systemPrompt(cfg: Config) []const u8 {
         \\  it is null), [T] = list, other names = declared types).
         \\- `| text` is plain language: write code that does it. `| text {{ ... }}` owns the nested
         \\  statements, which run inside it (a loop body, a branch, a scope). Names of parameters,
-        \\  variables and functions in the text are the real ones (sometimes in backticks).
+        \\  variables and functions in the text are the real ones; `$name` (or a name in backticks)
+        \\  points at exactly that one.
         \\- `explicit {{ ... }}` is code that must appear exactly as written. Do not write it
         \\  yourself: put a line `{s} yum:explicit begin` and a line `{s} yum:explicit end` where
         \\  it goes (nothing between them) and yumc inserts the exact code. Make the code around
         \\  it fit (declare variables it assigns, and so on).
-        \\- A value alone on a line returns it (so does a call alone on a line whose value is the
-        \\  function's result); `return` alone returns nothing.
+        \\- `return value` returns the value; `return` alone returns nothing.
         \\- `if cond {{ ... }} else if cond {{ ... }} else {{ ... }}` is real control flow: generate an
         \\  if statement with exactly these branches. A condition is either an expression (generate
         \\  it as written) or `| prose`, which you turn into a boolean expression yourself.
@@ -643,23 +647,95 @@ const BuildResult = struct { ok: bool, output: []const u8 };
 fn runBuild(cfg: Config, file: ast.File) !BuildResult {
     const cmd = cfg.build orelse (if (isC(cfg)) cCommand(cfg, file.path, .program) else cfg.buildCmd() orelse return .{ .ok = true, .output = "" });
     u.print("{s} {s}\n", .{ u.cyan("yumc:"), cmd });
-    const r = try u.run(&.{ "sh", "-c", cmd });
+    // the very first `zig build` of a project also compiles Zig's build runner: say why it is slow
+    const first = !isC(cfg) and cfg.build == null and !u.exists(".zig-cache");
+    if (first) u.print("{s}\n", .{u.dim("  first build: Zig also compiles its build system, so this one takes longer")});
+    const task = u.Task.begin(if (isC(cfg)) "compiling the C" else "zig build");
+    defer task.end();
+    // the default `zig build` is started directly, not through `sh`: then its
+    // progress (each step, and how many are done) reaches the tree under `task`
+    const direct = cfg.build == null and u.eql(cmd, "zig build");
+    const r = if (direct) try u.runIn(task, &.{ "zig", "build" }) else try u.runShellIn(task, cmd);
     return .{ .ok = r.ok, .output = u.fmt("{s}{s}", .{ r.stderr, r.stdout }) };
 }
 
-/// Build, then check the laws (no tokens: yumc wrote the tests).
+// ---- skipping a build that would change nothing --------------------------------
+
+const stamp_path = ".yum/built";
+/// `yumc build --force`: start the build tool even when nothing changed.
+var always_build = false;
+/// The laws held for the program as it is now: the last build checked them,
+/// so `yumc test` has nothing left to run.
+pub var laws_held = false;
+
+/// One hash of everything the build tool reads: the generated code, the build
+/// files yumc writes, the C sources and local headers named in .yumconfig, and
+/// the commands themselves. Null when the build is not yumc's own (`build = ...`).
+fn buildStamp(cfg: Config, file: ast.File) ?[]const u8 {
+    if (cfg.build != null or !compiles(cfg)) return null;
+    const base = std.fs.path.stem(file.path);
+    var s: u.Str = .empty;
+    u.putf(&s, "{s} {s}\n{s}\n", .{ cfg.target, @tagName(cfg.kind), if (isC(cfg)) cCommand(cfg, file.path, .program) else "zig build" });
+    if (isC(cfg) and laws.hasLaws(file)) u.putf(&s, "{s}\n", .{cCommand(cfg, file.path, .laws)});
+    var paths: std.ArrayList([]const u8) = .empty;
+    u.append([]const u8, &paths, cfg.outFile());
+    u.append([]const u8, &paths, "build.zig");
+    u.append([]const u8, &paths, u.fmt("{s}/c.h", .{cfg.out}));
+    u.append([]const u8, &paths, u.fmt("{s}/{s}.h", .{ cfg.out, base }));
+    for (cfg.c_sources) |p| u.append([]const u8, &paths, p);
+    for (cfg.c_headers) |h| {
+        u.append([]const u8, &paths, h);
+        for (cfg.c_include) |inc| u.append([]const u8, &paths, u.fmt("{s}/{s}", .{ inc, h }));
+    }
+    for (paths.items) |p| u.putf(&s, "{s} {s}\n", .{ p, if (u.readFileOrNull(p)) |t| u.hash(t) else "-" });
+    return u.hash(s.items);
+}
+
+/// Is the program (or library) of the last build still there?
+fn hasArtifact(cfg: Config, file: ast.File) bool {
+    const base = std.fs.path.stem(file.path);
+    if (isC(cfg)) {
+        if (cfg.kind == .lib) return u.exists(u.fmt("{s}/lib{s}.a", .{ cfg.out, base }));
+        return u.exists(u.fmt("{s}/main", .{cfg.out})) or u.exists(u.fmt("{s}/main.exe", .{cfg.out}));
+    }
+    if (cfg.kind == .lib) return u.exists("zig-out/lib");
+    return u.exists(u.fmt("zig-out/bin/{s}", .{base})) or u.exists(u.fmt("zig-out/bin/{s}.exe", .{base}));
+}
+
+/// Build, then check the laws (no tokens: yumc wrote the tests). When the
+/// last build succeeded on exactly these inputs, neither is started again.
 fn buildAndCheck(cfg: Config, file: ast.File) !BuildResult {
+    const stamp = buildStamp(cfg, file);
+    if (stamp) |now| if (!always_build and hasArtifact(cfg, file)) if (u.readFileOrNull(stamp_path)) |was| {
+        if (u.eql(u.trim(was), now)) {
+            u.print("{s} the program is up to date: nothing to compile\n", .{u.cyan("yumc:")});
+            laws_held = true;
+            return .{ .ok = true, .output = "" };
+        }
+    };
+    std.Io.Dir.cwd().deleteFile(u.io, stamp_path) catch {};
+    const br = try buildChecked(cfg, file);
+    if (br.ok) if (stamp) |now| u.writeFile(stamp_path, now) catch {};
+    laws_held = br.ok and compiles(cfg);
+    return br;
+}
+
+fn buildChecked(cfg: Config, file: ast.File) !BuildResult {
     const br = try runBuild(cfg, file);
     if (isC(cfg) and !laws.hasLaws(file)) std.Io.Dir.cwd().deleteFile(u.io, u.fmt("{s}/main_test", .{cfg.out})) catch {};
     if (!br.ok or !compiles(cfg) or !laws.hasLaws(file)) return br;
     if (isC(cfg)) {
         const cmd = u.fmt("{s} && ./{s}/main_test", .{ cCommand(cfg, file.path, .laws), cfg.out });
         u.print("{s} {s} (checking the laws)\n", .{ u.cyan("yumc:"), cmd });
-        const r = try u.run(&.{ "sh", "-c", cmd });
+        const task = u.Task.begin("checking the laws");
+        defer task.end();
+        const r = try u.runShellIn(task, cmd);
         return .{ .ok = r.ok, .output = u.fmt("{s}{s}", .{ r.stderr, r.stdout }) };
     }
     u.print("{s} zig build test (checking the laws)\n", .{u.cyan("yumc:")});
-    const r = try u.run(&.{ "zig", "build", "test" });
+    const task = u.Task.begin("checking the laws");
+    defer task.end();
+    const r = try u.runIn(task, &.{ "zig", "build", "test" });
     return .{ .ok = r.ok, .output = u.fmt("{s}{s}", .{ r.stderr, r.stdout }) };
 }
 
@@ -1071,7 +1147,7 @@ fn contradictionCheck(cfg: Config, file: ast.File, filler: []const []const u8, d
             \\exits" and "quit on Escape", a return type and a description that disagree).
             \\Rules you must assume: `explicit { code }` is pasted inline as written and everything it
             \\declares stays visible to the lines after it; backticked names are real variables or
-            \\functions; a value alone on a line returns it; scoping and types are checked by the compiler, not by you.
+            \\functions; scoping and types are checked by the compiler, not by you.
             \\Do NOT report: ambiguity, missing details, scope or type questions, style opinions,
             \\steps that happen in sequence (open then close), different cases of an `if`, or
             \\overridden attributes, or a plain-language line that does something else or something
@@ -1299,6 +1375,8 @@ const Needs = struct {
     /// prose about the time or the date
     clock: bool = false,
     /// `// filled: text` lines
+    /// `ref:` lines: what a `$name` in a hole is
+    refs: bool = false,
     filled: bool = false,
     /// compiled lines shortened with `…`
     cut: bool = false,
@@ -1327,10 +1405,18 @@ const Needs = struct {
         n.law_note = std.mem.indexOf(u8, user, "// law: ") != null;
         n.lists = std.mem.indexOf(u8, user, "ArrayList") != null;
         n.filled = std.mem.indexOf(u8, user, "filled: ") != null;
+        n.refs = std.mem.indexOf(u8, user, "  ref: `") != null;
         n.cut = std.mem.indexOf(u8, user, cut_mark) != null;
         return n;
     }
 };
+
+/// The rule for holes whose text has `$name` references (shown in backticks).
+const ref_rule =
+    \\- A name in backticks in a hole's text is that exact variable, function or type; the
+    \\  `ref:` lines under the hole say what each one is in the compiled code. Use that one.
+    \\
+;
 
 /// Words in prose that mean the hole will ask for the time.
 const clock_words = [_][]const u8{
@@ -1438,10 +1524,11 @@ fn promptLines(s: *u.Str, cmp: emit.Compiled, text: []const u8, lead: ?[]const u
             const tag = if (lead == null) "// " else "";
             if (h.kind == .block) promptLines(&kids, cmp, h.children, u.fmt("{s}{s}  ", .{ indent, tag }), st_index, refs, short);
             if (number) |n| {
-                u.putf(s, "{s}{s}FILL #{d} ({s}, L{d}): {s}\n", .{ indent, tag, n, @tagName(h.kind), h.line, h.text });
+                u.putf(s, "{s}{s}FILL #{d} ({s}, L{d}): {s}\n", .{ indent, tag, n, @tagName(h.kind), h.line, dollar.plain(h.text) });
+                for (h.refs) |r| u.putf(s, "{s}{s}  ref: {s}\n", .{ indent, tag, r });
                 if (h.kind == .block) u.putf(s, "{s}{s}  compiled children that go at its `// yum:children` line:\n{s}", .{ indent, tag, kids.items });
             } else {
-                u.putf(s, "{s}{s}filled: {s}\n", .{ indent, tag, h.text });
+                u.putf(s, "{s}{s}filled: {s}\n", .{ indent, tag, dollar.plain(h.text) });
                 // a filled block is only opened up for a hole inside it that is still to fill
                 if (std.mem.indexOf(u8, kids.items, "FILL #") != null) u.put(s, kids.items);
             }
@@ -1536,6 +1623,7 @@ fn holesSystemPrompt(cfg: Config, needs: Needs) []const u8 {
     if (needs.mood) u.put(&s, "- `~ key: value` is the mood or style of the code in its scope (program or function).\n");
     if (needs.law_note) u.put(&s, "- `// law: expr` is a property of the function that yumc tests: your code must make it hold.\n");
     if (needs.filled) u.put(&s, "- `// filled: text` is a hole that already has its code. It is done: never do its work in another hole.\n");
+    if (needs.refs) u.put(&s, ref_rule);
     if (needs.cut) u.putf(&s, "- `{s}` stands for compiled code left out to save space; you never need it.\n", .{cut_mark});
     const ver = zigVersion();
     u.putf(&s,
@@ -1603,6 +1691,7 @@ fn holesSystemPromptC(cfg: Config, needs: Needs, user: []const u8) []const u8 {
     if (needs.mood) u.put(&s, "- `~ key: value` is the mood or style of the code in its scope (program or function).\n");
     if (needs.law_note) u.put(&s, "- `// law: expr` is a property of the function that yumc tests: your code must make it hold.\n");
     if (needs.filled) u.put(&s, "- `// filled: text` is a hole that already has its code. It is done: never do its work in another hole.\n");
+    if (needs.refs) u.put(&s, ref_rule);
     if (needs.cut) u.putf(&s, "- `{s}` stands for compiled code left out to save space; you never need it.\n", .{cut_mark});
     u.put(&s,
         \\- C11. Yum's `int` is `int64_t` (print with `%lld` and a `(long long)` cast), `float` is
@@ -1775,7 +1864,6 @@ fn givenTexts(stmts: []const ast.Stmt, out: *std.ArrayList([]const u8)) bool {
             if (!contains(out.items, v.text)) u.append([]const u8, out, v.text);
             if (out.items.len > 8) return false;
         },
-        .call => return false, // may be the function's return
         .intent, .explicit => return false,
         .@"if" => |f| {
             if (!givenTexts(f.then, out)) return false;
@@ -2433,6 +2521,7 @@ fn buildCompiled(cfg: Config, file: ast.File, opts: BuildOptions, prev: ?Section
     const out_path = cfg.outFile();
     refill_all = opts.force;
     refill = opts.redo;
+    always_build = opts.force;
     const states = compileAll(cfg, file, prev, dirty, filler);
     var prelude: []const u8 = if (prev) |p| p.prelude orelse defaultPrelude(cfg) else defaultPrelude(cfg);
     prelude = dropCompiledDecls(file, prelude);
@@ -2446,8 +2535,14 @@ fn buildCompiled(cfg: Config, file: ast.File, opts: BuildOptions, prev: ?Section
         }
     };
     const open = missingHoles(states);
+    // prose yumc compiled itself (lower.zig): it never became a hole
+    var lowered: usize = 0;
+    for (states) |st| if (st.dirty) if (st.comp) |cmp| {
+        lowered += cmp.lowered;
+    };
     if (compiled_fns > 0) {
         u.print("{s} compiled {d} function(s) without the AI; {d} prose hole(s) reused, {d} for Claude\n", .{ u.cyan("yumc:"), compiled_fns, reused_holes, open });
+        if (lowered > 0) u.print("{s} {d} prose line(s) were plain enough for yumc to compile itself: no AI, no cost\n", .{ u.cyan("yumc:"), lowered });
     } else if (open == 0) {
         u.print("{s} nothing changed since the last build; skipping the AI\n", .{u.cyan("yumc:")});
     }

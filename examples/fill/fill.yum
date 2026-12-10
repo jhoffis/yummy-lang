@@ -1,0 +1,32 @@
+// `@` lines: prose the AI writes as Yum code (SPEC.md 5.1d).
+//
+// A `|` line becomes target code (Zig, C). An `@` line becomes *Yum*: the AI
+// writes it once, yumc keeps it in yum.fill, and from then on yumc checks and
+// compiles it like code you wrote yourself. Open yum.fill to read it, or to
+// change it by hand.
+
+struct Item {
+    str name
+    int price
+}
+
+// at the top level an `@` line is declarations: functions, types, constants
+@ a function `total` that adds up the prices of a list of items
+
+main {
+    basket := [
+        Item{ name: "tea", price: 30 },
+        Item{ name: "bread", price: 25 },
+        Item{ name: "jam", price: 45 },
+    ];
+
+    // inside a function it is statements, which see the locals above
+    @ print each item of $basket as "name: price"
+
+    print("total:", total(basket));
+
+    @ (
+        if the total of $basket is over 90 print "that is a lot",
+        otherwise print "cheap"
+    )
+}

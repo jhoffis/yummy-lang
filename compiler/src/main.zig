@@ -15,6 +15,10 @@ const toolchain = @import("toolchain.zig");
 const crash = @import("crash.zig");
 const nav = @import("nav.zig");
 const fmt = @import("fmt.zig");
+const fill = @import("fill.zig");
+
+/// The entry file when neither the command line nor `main` in .yumconfig names one.
+const default_main = "src/main.yum";
 
 const usage =
     \\yumc - the Yum compiler (see SPEC.md)
@@ -22,6 +26,8 @@ const usage =
     \\usage: yumc <command> [file.yum] [flags]
     \\
     \\commands:
+    \\  init      start a project here (or in the folder given): .yumconfig, a hello
+    \\              world in src/main.yum, and .gitignore; existing files are kept
     \\  check     parse and check the source; no AI
     \\  build     check, regenerate changed functions, build
     \\              --force    compile everything again and fill every prose hole again (costs tokens)
@@ -41,7 +47,7 @@ const usage =
     \\  def FILE:LINE:COL   where the name at that place is declared (for editors)
     \\  refs FILE:LINE:COL  every place that name is used
     \\
-    \\The file defaults to `main` in .yumconfig.
+    \\The file defaults to `main` in .yumconfig, and without one to src/main.yum.
     \\
 ;
 
@@ -50,6 +56,11 @@ pub fn main(init: std.process.Init) !void {
     u.io = init.io;
     u.color = init.environ_map.get("NO_COLOR") == null;
     backend.env = init.environ_map;
+    u.environ = init.environ_map;
+    // the progress tree (builds, laws, AI calls); draws nothing unless a task runs
+    // and stderr is a terminal
+    u.progress = std.Progress.start(init.io, .{});
+    defer u.progress.end();
 
     const args = try init.minimal.args.toSlice(u.gpa);
     if (args.len < 2 or u.eql(args[1], "-h") or u.eql(args[1], "--help") or u.eql(args[1], "help")) {
@@ -87,6 +98,9 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    // before .yumconfig is read: there may not be one yet
+    if (u.eql(cmd, "init")) std.process.exit(if (cmdInit(file_arg)) 0 else 1);
+
     var cfg = config.load(".yumconfig") catch std.process.exit(2);
     if (u.eql(cmd, "def") or u.eql(cmd, "refs")) {
         const pos = nav.parsePos(file_arg orelse "") orelse {
@@ -95,8 +109,9 @@ pub fn main(init: std.process.Init) !void {
         };
         std.process.exit(if (cmdNav(cfg, pos, if (u.eql(cmd, "def")) .def else .refs)) 0 else 1);
     }
-    const path = file_arg orelse cfg.main orelse {
-        u.print("{s} no source file: pass one (`yumc {s} idea.yum`) or set `main = ...` in .yumconfig\n", .{ u.red("error:"), cmd });
+    const path = file_arg orelse cfg.main orelse blk: {
+        if (u.exists(default_main)) break :blk default_main;
+        u.print("{s} no source file: there is no `{s}`; create it, pass a file (`yumc {s} game.yum`), or set `main = ...` in .yumconfig\n", .{ u.red("error:"), default_main, cmd });
         std.process.exit(2);
     };
 
@@ -127,12 +142,47 @@ const Loaded = struct { file: ast.File, diags: ast.Diags };
 
 /// Parse and check, printing diagnostics. Null if the file can't be read.
 fn load(cfg: config.Config, path: []const u8) ?Loaded {
+    var l = loadQuiet(cfg, path) orelse return null;
+    l.diags.report(path, l.file.lines);
+    return l;
+}
+
+/// Parse and check without printing anything yet.
+fn loadQuiet(cfg: config.Config, path: []const u8) ?Loaded {
     var d: ast.Diags = .{};
     gen.configure(cfg);
     const file = project.load(path, &d) orelse return null;
     if (d.errorCount() == 0) check.check(file, cfg, &d);
-    d.report(path, file.lines);
     return .{ .file = file, .diags = d };
+}
+
+/// Load for a build: `@` lines without Yum code get theirs from the AI first
+/// (fill.zig), and code of theirs that doesn't compile is written again, up
+/// to `max_repairs` times. Then the program is plain Yum, and is reported and
+/// compiled as such. Null if it can't be read, the AI can't be reached, or
+/// this is a dry run that showed the request for the `@` lines.
+fn loadFilled(cfg: config.Config, path: []const u8, opts: gen.BuildOptions) ?Loaded {
+    fill.forget(opts.force, opts.redo);
+    var l = loadQuiet(cfg, path) orelse return null;
+    var round: u32 = 0;
+    while (fill.wanted(l.diags) and round <= cfg.max_repairs) : (round += 1) {
+        if (opts.dry_run) {
+            fill.dryRun(cfg, l.file, l.diags);
+            return null;
+        }
+        fill.ask(cfg, l.file, l.diags, round > 0) catch |e| {
+            if (e != error.BackendFailed) u.print("{s} {s}\n", .{ u.red("error:"), @errorName(e) });
+            return null;
+        };
+        l = loadQuiet(cfg, path) orelse return null;
+    }
+    l.diags.report(path, l.file.lines);
+    if (l.diags.errorCount() > 0 or fill.pending() > 0) {
+        fill.explain(l.diags);
+        // an `@` line can't be compiled as it is: it has to become Yum first
+        if (l.diags.errorCount() == 0) l.diags.err("E048", 0, 0, "an `@` line has no Yum code");
+    }
+    return l;
 }
 
 fn summary(d: ast.Diags) void {
@@ -150,13 +200,14 @@ fn summary(d: ast.Diags) void {
 fn cmdCheck(cfg: config.Config, path: []const u8) bool {
     const l = load(cfg, path) orelse return false;
     summary(l.diags);
+    if (fill.pending() > 0) u.print("{s} {d} `@` line(s) have no Yum code yet: `yumc build` asks the AI for it\n", .{ u.cyan("yumc:"), fill.pending() });
     return l.diags.errorCount() == 0;
 }
 
 /// `cfg` may change: when the build tool of the target is missing, the user
 /// can pick another target (toolchain.zig).
 fn cmdBuild(cfg: *config.Config, path: []const u8, opts: gen.BuildOptions) bool {
-    const l = load(cfg.*, path) orelse return false;
+    const l = loadFilled(cfg.*, path, opts) orelse return opts.dry_run and fill.sites.items.len > 0;
     if (l.diags.errorCount() > 0) {
         summary(l.diags);
         return false;
@@ -165,6 +216,8 @@ fn cmdBuild(cfg: *config.Config, path: []const u8, opts: gen.BuildOptions) bool 
     return gen.build(cfg.*, l.file, l.diags.list.items, opts) catch |e| {
         if (e == error.GenFailed) {
             u.print("{s} {s}\n", .{ u.red("error:"), gen.last_error });
+        } else if (u.shellHelp(e)) |help| {
+            u.print("{s} {s}\n", .{ u.red("error:"), help });
         } else if (e != error.BackendFailed) {
             u.print("{s} {s}\n", .{ u.red("error:"), @errorName(e) });
         }
@@ -200,13 +253,15 @@ fn cmdRun(cfg: *config.Config, path: []const u8, opts: gen.BuildOptions, tests: 
             u.print("{s} no run command for target `{s}`; set `run = ...` in .yumconfig\n", .{ u.red("error:"), cfg.target });
             return false;
         };
-    // The zig target: yumc built the program a moment ago, so it is started directly, and
-    // its stderr is read so that a crash is reported as a line of the Yum source.
-    const wants_direct = !tests and cfg.run == null and u.eql(cfg.target, "zig") and @import("builtin").os.tag != .windows;
-    const exe_path = u.fmt("./zig-out/bin/{s}", .{std.fs.path.stem(path)});
+    // The zig target: yumc built the program a moment ago, so it is started directly (a
+    // second `zig build` would only cost seconds). Off Windows its stderr is read too, so
+    // that a crash is reported as a line of the Yum source.
+    const windows = @import("builtin").os.tag == .windows;
+    const exe_path = u.fmt("./zig-out/bin/{s}{s}", .{ std.fs.path.stem(path), if (windows) ".exe" else "" });
     // (a build command of your own may put the program elsewhere: then `zig build run` as before)
-    const direct = wants_direct and (u.runInteractive(u.fmt("[ -x {s} ]", .{shellQuote(exe_path)})) catch false);
-    if (direct) run_cmd = exe_path;
+    const started = !tests and cfg.run == null and u.eql(cfg.target, "zig") and u.exists(exe_path[2..]);
+    const direct = started and !windows;
+    if (started) run_cmd = exe_path;
     if (program_args.len > 0) {
         var with: u.Str = .empty;
         u.put(&with, run_cmd);
@@ -214,6 +269,11 @@ fn cmdRun(cfg: *config.Config, path: []const u8, opts: gen.BuildOptions, tests: 
         if (u.eql(run_cmd, "zig build run")) u.put(&with, " --");
         for (program_args) |a| u.putf(&with, " {s}", .{shellQuote(a)});
         run_cmd = with.items;
+    }
+    // the build that just ran (or the one this program comes from) checked the laws
+    if (tests and gen.laws_held) {
+        u.print("{s} all laws hold\n", .{u.green("ok:")});
+        return true;
     }
     u.print("{s} {s}\n", .{ u.cyan("yumc:"), run_cmd });
     const ok = if (direct) crash.run(run_cmd, cfg.outFile(), path) catch false else u.runInteractive(run_cmd) catch false;
@@ -304,8 +364,12 @@ test {
     _ = @import("emit_c.zig");
     _ = @import("crash.zig");
     _ = @import("nav.zig");
+    _ = @import("imports.zig");
     _ = @import("fmt.zig");
     _ = @import("gen.zig");
+    _ = @import("refs.zig");
+    _ = @import("lower.zig");
+    _ = fill;
     _ = project;
 }
 
@@ -365,6 +429,67 @@ fn cmdDebug(cfg: *config.Config, path: []const u8, opts: gen.BuildOptions, progr
 }
 
 /// `yumc fmt`: the file and everything it imports.
+/// The files `yumc init` writes: the smallest project that builds and runs.
+const init_files = [_]struct { path: []const u8, text: []const u8 }{
+    .{ .path = ".yumconfig", .text =
+    \\# Yum project settings (SPEC.md section 9)
+    \\target = zig             # or c
+    \\main   = src/main.yum
+    \\
+    },
+    .{ .path = default_main, .text =
+    \\// Your program starts here: `yumc run` builds and runs it.
+    \\// Code like this compiles without the AI. A line starting with `|` is plain
+    \\// language for the AI to turn into code (see SPEC.md section 5.1).
+    \\
+    \\main {
+    \\    print("Hello, world!");
+    \\}
+    \\
+    },
+    .{ .path = ".gitignore", .text =
+    \\# Zig build output and caches: rebuilt by `zig build` (yumc runs it for you)
+    \\zig-out/
+    \\.zig-cache/
+    \\
+    \\# yumc's local caches. Commit yum.lock and gen/: they let a fresh clone
+    \\# build without calling the AI.
+    \\.yum/
+    \\
+    \\# secrets (the API backend reads ANTHROPIC_API_KEY)
+    \\.env
+    \\*.key
+    \\
+    },
+};
+
+/// `yumc init [dir]`: a new project with a hello world. A file that is
+/// already there is left alone, so running it twice changes nothing.
+fn cmdInit(dir_arg: ?[]const u8) bool {
+    const dir = dir_arg orelse ".";
+    var wrote: usize = 0;
+    for (init_files) |f| {
+        const path = if (u.eql(dir, ".")) f.path else u.fmt("{s}/{s}", .{ dir, f.path });
+        if (u.exists(path)) {
+            u.print("  {s} {s} (already there, left as it is)\n", .{ u.dim("skip"), path });
+            continue;
+        }
+        u.writeFile(path, f.text) catch |e| {
+            u.print("{s} can't write {s}: {s}\n", .{ u.red("error:"), path, @errorName(e) });
+            return false;
+        };
+        u.print("  {s} {s}\n", .{ u.green("create"), path });
+        wrote += 1;
+    }
+    if (wrote == 0) {
+        u.print("{s} nothing to do: the project is already set up\n", .{u.cyan("yumc:")});
+        return true;
+    }
+    const cd = if (u.eql(dir, ".")) "" else u.fmt("cd {s} && ", .{dir});
+    u.print("{s} ready. Try: {s}yumc run\n", .{ u.cyan("yumc:"), cd });
+    return true;
+}
+
 fn cmdFmt(path: []const u8, check_only: bool) bool {
     var d: ast.Diags = .{};
     var paths: std.ArrayList([]const u8) = .empty;

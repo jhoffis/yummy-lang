@@ -1,0 +1,13 @@
+// Opening a window. `deps = glfw` in .yumconfig lets the `|` lines call GLFW
+// (`c.glfwInit()` and so on); yumc writes the C import and links the library.
+// `$WIDTH` points at the constant, so the AI uses it instead of guessing a number.
+// Needs GLFW installed on your system. Three `|` lines: one AI call, then reused.
+
+WIDTH :: 800;
+HEIGHT :: 600;
+
+main {
+    | start GLFW and open a $WIDTH by $HEIGHT window titled "yum window"; if that fails, print why and stop
+    | until the window is closed (its X button or Escape), poll events and swap buffers
+    | destroy the window and shut GLFW down
+}

@@ -1,13 +1,15 @@
-// A program in three files. `import` makes everything in another file
-// usable here: functions, types, constants and globals all share one namespace.
+// A program in three files. `import NAME: PATH` makes another file usable
+// through a name, so a reader can see where each thing comes from:
+// `shapes.area`, `shapes.Shape`. `import: PATH` (a silent import) brings a file
+// in without a name; its functions, types and constants are then used as they are.
 
-import "lib/shapes.yum"   // a path, relative to this file
-import mathx              // short for "mathx.yum" next to this file
+import shapes: lib/shapes.yum   // the path is the rest of the line, relative to this file
+import: mathx.yum
 
 main {
-    [Shape] shapes = [Shape.rect(Rect{ w: 3, h: 4 }), Shape.circle(2.0), Shape.rect(Rect{ w: 50, h: 50 })];
-    for s in shapes {
-        print("area:", area(s));
+    [shapes.Shape] all = [shapes.Shape.rect(shapes.Rect{ w: 3, h: 4 }), shapes.Shape.circle(2.0), shapes.Shape.rect(shapes.Rect{ w: 50, h: 50 })];
+    for s in all {
+        print("area:", shapes.area(s));
     }
     print("clamp(15, 0, 10) =", clamp(15, 0, 10));
 }

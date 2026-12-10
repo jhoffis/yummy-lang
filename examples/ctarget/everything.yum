@@ -37,39 +37,39 @@ float ratio = 0.25;
 ?int index_of([int] xs, int want) {
     for i in len(xs) {
         if xs[i] == want {
-            i;
+            <- i;
         }
     }
-    null;
+    <- null;
 }
 
 int clamp(int v, int lo, int hi) {
     law clamp(v, lo, hi) >= lo given lo <= hi;
     law clamp(v, lo, hi) <= hi given lo <= hi;
-    min(max(v, lo), hi);
+    <- min(max(v, lo), hi);
 }
 
 u8 small(u8 a, u8 b) {
     law small(a, b) >= a given b < 10 and a < 200;
-    a + b;
+    <- a + b;
 }
 
 bool is_long(str s) {
     law is_long(s) == (len(s) > 5);
-    len(s) > 5;
+    <- len(s) > 5;
 }
 
 str title(Class c) {
     law len(title(c)) > 0;
     match c {
         warrior {
-            "the Brave";
+            <- "the Brave";
         }
         mage {
-            "the Wise";
+            <- "the Wise";
         }
         rogue {
-            "the Quick";
+            <- "the Quick";
         }
     }
 }
@@ -91,16 +91,16 @@ Hero open_chest(Hero h, Loot loot) {
         }
     }
     turns++;
-    out;
+    <- out;
 }
 
 !str load(str path) {
     text := read_file(path);
-    text;
+    <- text;
 }
 
 !int count_chars(str path) {
-    len(load(path));
+    <- len(load(path));
 }
 
 [[int]] grid(int n) {
@@ -112,7 +112,7 @@ Hero open_chest(Hero h, Loot loot) {
         }
         append(rows, row);
     }
-    rows;
+    <- rows;
 }
 
 float mean([int] xs) {
@@ -121,9 +121,9 @@ float mean([int] xs) {
         total += x;
     }
     if len(xs) == 0 {
-        0.0;
+        <- 0.0;
     }
-    float(total) / float(len(xs));
+    <- float(total) / float(len(xs));
 }
 
 !void main {
@@ -152,10 +152,10 @@ float mean([int] xs) {
     for row in g {
         for v in row {
             if v == 0 {
-                continue;
+                U
             }
             if v > 6 {
-                break;
+                X
             }
             total += v;
         }
@@ -168,7 +168,7 @@ float mean([int] xs) {
         match hero.class {
             rogue {
                 if n > 30 {
-                    break;
+                    X
                 }
             }
             else {

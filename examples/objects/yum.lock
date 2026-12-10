@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "source": "objects.yum",
+  "target": "zig",
+  "prelude_hash": "3779de35844522cd",
+  "fns": [
+    {
+      "name": "Counter_bump",
+      "hash": "6da2cabde73529d6",
+      "gen_hash": "e831fd3354f66b42",
+      "canon": "Counter_bump(Counter self) {1\nself.count += 1\n}1\n",
+      "gen_canon": "Counter_bump(Counter self) {1\nself.count += 1\n}1\n",
+      "gen_ctx": "a3054874013c8ec9"
+    },
+    {
+      "name": "Counter_get",
+      "hash": "6ce36a954ef25da1",
+      "gen_hash": "cc18e64e3ddf2a95",
+      "canon": "int Counter_get(Counter self) {1\nreturn self.count\n}1\n",
+      "gen_canon": "int Counter_get(Counter self) {1\nreturn self.count\n}1\n",
+      "gen_ctx": "a3054874013c8ec9"
+    },
+    {
+      "name": "Node_add",
+      "hash": "b100c5b542081df7",
+      "gen_hash": "a26a36dbb672aa94",
+      "canon": "Node_add(Node self, Node kid) {1\nappend(self.kids, kid)\n}1\n",
+      "gen_canon": "Node_add(Node self, Node kid) {1\nappend(self.kids, kid)\n}1\n",
+      "gen_ctx": "7e0387694f8adbff"
+    },
+    {
+      "name": "Node_sum",
+      "hash": "faf7a06cacdcb820",
+      "gen_hash": "38f4f34e735579bc",
+      "canon": "int Node_sum(Node self) {1\ntotal := self.value\nfor kid in self.kids {2\ntotal += kid.sum()\n}2\nreturn total\n}1\n",
+      "gen_canon": "int Node_sum(Node self) {1\ntotal := self.value\nfor kid in self.kids {2\ntotal += kid.sum()\n}2\nreturn total\n}1\n",
+      "gen_ctx": "d74106d73eb59ac9"
+    },
+    {
+      "name": "chain_length",
+      "hash": "cb303d744853e0a8",
+      "gen_hash": "2f81827a9d8337bb",
+      "canon": "int chain_length(?Node head) {1\nn := 0\nat := head\nwhile node := at {2\nn += 1\nat = node.next\n}2\nreturn n\n}1\n",
+      "gen_canon": "int chain_length(?Node head) {1\nn := 0\nat := head\nwhile node := at {2\nn += 1\nat = node.next\n}2\nreturn n\n}1\n",
+      "gen_ctx": "7e0387694f8adbff"
+    },
+    {
+      "name": "doubled",
+      "hash": "59a70ce8eab5935c",
+      "gen_hash": "44d827374e1e816b",
+      "canon": "int doubled(int x) {1\ndefer {2\nprint(\"doubled\", x)\n}2\nif x < 0 {2\nreturn 0\n}2\nreturn x * 2\n}1\n",
+      "gen_canon": "int doubled(int x) {1\ndefer {2\nprint(\"doubled\", x)\n}2\nif x < 0 {2\nreturn 0\n}2\nreturn x * 2\n}1\n",
+      "gen_ctx": "3fe613e0b5694955"
+    },
+    {
+      "name": "main",
+      "hash": "e003b15ae7252e8d",
+      "gen_hash": "296fe42acb679d93",
+      "canon": "main() {1\ndefer {2\nprint(\"bye\")\n}2\nc := Counter{ name: \"clicks\" }\ndefer {2\nfree(c)\n}2\nCounter_bump(c)\nCounter_bump(c)\nprint(c.name, c.get())\nroot := Node{ value: 1 }\na := Node{ value: 2 }\nb := Node{ value: 3, next: a }\nNode_add(root, a)\nNode_add(root, b)\na.next = root\nprint(\"sum\", root.sum())\nprint(\"chain\", chain_length(b))\n?Node spare = Node{ value: 9 }\nfree(spare)\nfor i in 0..3 {2\ndefer {3\nprint(\"end of turn\", i)\n}3\nif i == 1 {3\ncontinue\n}3\nprint(\"turn\", i)\n}2\nprint(doubled(-1))\nprint(doubled(4))\ndestroy(root)\n}1\n",
+      "gen_canon": "main() {1\ndefer {2\nprint(\"bye\")\n}2\nc := Counter{ name: \"clicks\" }\ndefer {2\nfree(c)\n}2\nCounter_bump(c)\nCounter_bump(c)\nprint(c.name, c.get())\nroot := Node{ value: 1 }\na := Node{ value: 2 }\nb := Node{ value: 3, next: a }\nNode_add(root, a)\nNode_add(root, b)\na.next = root\nprint(\"sum\", root.sum())\nprint(\"chain\", chain_length(b))\n?Node spare = Node{ value: 9 }\nfree(spare)\nfor i in 0..3 {2\ndefer {3\nprint(\"end of turn\", i)\n}3\nif i == 1 {3\ncontinue\n}3\nprint(\"turn\", i)\n}2\nprint(doubled(-1))\nprint(doubled(4))\ndestroy(root)\n}1\n",
+      "gen_ctx": "9bff2006524f40e6"
+    }
+  ]
+}

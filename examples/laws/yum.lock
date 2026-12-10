@@ -6,48 +6,48 @@
   "fns": [
     {
       "name": "clamp",
-      "hash": "0b68c4b38ca43591",
-      "gen_hash": "5dee0d3edf8e27c3",
-      "canon": "int clamp(int x, int lo, int hi) {1\nlaw clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\nlaw lo <= x and x <= hi => clamp(x, lo, hi) == x\nif x < lo {2\nlo\n}2\nif x > hi {2\nhi\n}2\nx\n}1\n",
-      "gen_canon": "int clamp(int x, int lo, int hi) {1\nlaw clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\nlaw lo <= x and x <= hi => clamp(x, lo, hi) == x\nif x < lo {2\nlo\n}2\nif x > hi {2\nhi\n}2\nx\n}1\n",
+      "hash": "5b143db101c2b672",
+      "gen_hash": "4f5e4256a1f21c6c",
+      "canon": "int clamp(int x, int lo, int hi) {1\nlaw clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\nlaw lo <= x and x <= hi => clamp(x, lo, hi) == x\nif x < lo {2\nreturn lo\n}2\nif x > hi {2\nreturn hi\n}2\nreturn x\n}1\n",
+      "gen_canon": "int clamp(int x, int lo, int hi) {1\nlaw clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi\nlaw lo <= x and x <= hi => clamp(x, lo, hi) == x\nif x < lo {2\nreturn lo\n}2\nif x > hi {2\nreturn hi\n}2\nreturn x\n}1\n",
       "gen_ctx": "fc6bf073847b6864"
     },
     {
       "name": "largest",
-      "hash": "d385e9fb60c53690",
-      "gen_hash": "3dc6d40a5cf1c078",
-      "canon": "int largest(int a, int b) {1\nlaw largest(a, b) == largest(b, a)\nlaw largest(a, b) >= a and largest(a, b) >= b\nlaw largest(a, b) == max(a, b)\nif a > b {2\na\n}2\nb\n}1\n",
-      "gen_canon": "int largest(int a, int b) {1\nlaw largest(a, b) == largest(b, a)\nlaw largest(a, b) >= a and largest(a, b) >= b\nlaw largest(a, b) == max(a, b)\nif a > b {2\na\n}2\nb\n}1\n",
+      "hash": "176d59155b7f40fb",
+      "gen_hash": "40bf3d74b7593f46",
+      "canon": "int largest(int a, int b) {1\nlaw largest(a, b) == largest(b, a)\nlaw largest(a, b) >= a and largest(a, b) >= b\nlaw largest(a, b) == max(a, b)\nif a > b {2\nreturn a\n}2\nreturn b\n}1\n",
+      "gen_canon": "int largest(int a, int b) {1\nlaw largest(a, b) == largest(b, a)\nlaw largest(a, b) >= a and largest(a, b) >= b\nlaw largest(a, b) == max(a, b)\nif a > b {2\nreturn a\n}2\nreturn b\n}1\n",
       "gen_ctx": "d6a575ff3bb27b6e"
     },
     {
       "name": "is_even",
-      "hash": "15201511984a5b0b",
-      "gen_hash": "16169c36036bf0ce",
-      "canon": "bool is_even(int n) {1\nlaw is_even(n) == is_even(n + 2)\nlaw is_even(n * 2)\nlaw not is_even(n * 2 + 1)\nn % 2 == 0\n}1\n",
-      "gen_canon": "bool is_even(int n) {1\nlaw is_even(n) == is_even(n + 2)\nlaw is_even(n * 2)\nlaw not is_even(n * 2 + 1)\nn % 2 == 0\n}1\n",
+      "hash": "a60056815fefb969",
+      "gen_hash": "c999b5a62f6599ce",
+      "canon": "bool is_even(int n) {1\nlaw is_even(n) == is_even(n + 2)\nlaw is_even(n * 2)\nlaw not is_even(n * 2 + 1)\nreturn n % 2 == 0\n}1\n",
+      "gen_canon": "bool is_even(int n) {1\nlaw is_even(n) == is_even(n + 2)\nlaw is_even(n * 2)\nlaw not is_even(n * 2 + 1)\nreturn n % 2 == 0\n}1\n",
       "gen_ctx": "b4b361a1c374b79c"
     },
     {
       "name": "average",
-      "hash": "77cbcad80f1712e8",
-      "gen_hash": "0aee038309ca4ec2",
-      "canon": "float average(float a, float b) {1\nlaw average(a, a) == a\nlaw a <= b => average(a, b) >= a and average(a, b) <= b\n(a + b) / 2.0\n}1\n",
-      "gen_canon": "float average(float a, float b) {1\nlaw average(a, a) == a\nlaw a <= b => average(a, b) >= a and average(a, b) <= b\n(a + b) / 2.0\n}1\n",
+      "hash": "ce360643a8d352d6",
+      "gen_hash": "23d102602f2924bb",
+      "canon": "float average(float a, float b) {1\nlaw average(a, a) == a\nlaw a <= b => average(a, b) >= a and average(a, b) <= b\nreturn (a + b) / 2.0\n}1\n",
+      "gen_canon": "float average(float a, float b) {1\nlaw average(a, a) == a\nlaw a <= b => average(a, b) >= a and average(a, b) <= b\nreturn (a + b) / 2.0\n}1\n",
       "gen_ctx": "ac4055e2f5daf08c"
     },
     {
       "name": "halve",
-      "hash": "9cd28fb746ad4283",
-      "gen_hash": "fc3e2347580850ef",
-      "canon": "u8 halve(u8 n) {1\nlaw halve(n) <= n\nlaw halve(n) * 2 == n given n % 2 == 0\nn / 2\n}1\n",
-      "gen_canon": "u8 halve(u8 n) {1\nlaw halve(n) <= n\nlaw halve(n) * 2 == n given n % 2 == 0\nn / 2\n}1\n",
+      "hash": "b3026883a1ba20ca",
+      "gen_hash": "ea3c6fd36b6434a5",
+      "canon": "u8 halve(u8 n) {1\nlaw halve(n) <= n\nlaw halve(n) * 2 == n given n % 2 == 0\nreturn n / 2\n}1\n",
+      "gen_canon": "u8 halve(u8 n) {1\nlaw halve(n) <= n\nlaw halve(n) * 2 == n given n % 2 == 0\nreturn n / 2\n}1\n",
       "gen_ctx": "fec48d00c8565a2d"
     },
     {
       "name": "main",
       "hash": "c230f07779e2ee66",
-      "gen_hash": "19b847a5d4973ce9",
+      "gen_hash": "e520e84ce77ada0e",
       "canon": "main() {1\nprint(\"clamp(15, 0, 10) =\", clamp(15, 0, 10))\nprint(\"largest(3, 7) =\", largest(3, 7))\nprint(\"is_even(42) =\", is_even(42))\nprint(\"average(1.5, 2.5) =\", average(1.5, 2.5))\nprint(\"halve(200) =\", halve(200))\n}1\n",
       "gen_canon": "main() {1\nprint(\"clamp(15, 0, 10) =\", clamp(15, 0, 10))\nprint(\"largest(3, 7) =\", largest(3, 7))\nprint(\"is_even(42) =\", is_even(42))\nprint(\"average(1.5, 2.5) =\", average(1.5, 2.5))\nprint(\"halve(200) =\", halve(200))\n}1\n",
       "gen_ctx": "ef7fdf5018d6ced5"

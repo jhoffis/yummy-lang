@@ -17,7 +17,7 @@ extern int dir_step(Dir d);
 
 int twice_distance(int q, int r) {
     law twice_distance(q, r) >= 0 given q > -100 && q < 100 && r > -100 && r < 100;
-    hex_distance(0, 0, q, r) * 2;
+    <- hex_distance(0, 0, q, r) * 2;
 }
 
 main {

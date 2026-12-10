@@ -1,14 +1,18 @@
-// Imports another Yum file. All of these mean the same file next to this one:
-//   import abc.yum        a path, no quotes
-//   import "abc.yum"      the same with quotes (needed if the path has spaces)
-//   import abc            short for abc.yum
+// Imports two Yum files. `import abc: my lib/abc.yum` names the file, and what
+// it declares is used through the name: `abc.first_letters(5)`. `import: xyz.yum`
+// is a silent import: xyz's names are used as they are (`triangle(5)`). The path
+// is the rest of the line, relative to this file, without quotes. A `priv`
+// declaration (`priv u16 LIMIT` in xyz.yum) can only be used in its own file.
 // Also shown: `.len` on a list (the same as `len(xs)`), and `?int`, `null` and
 // `orelse` (a value that may be missing, and a default for when it is).
 
-import abc.yum
+// silent import and named import. If two silent imports's public variables/constants clash then we get a compiler error. 
+// Same about that named variables cannot share names in the import.
+import: xyz.yum
+import abc: my lib/abc.yum
 
 main {
-    five := first_letters(5);
+    five := abc.first_letters(5);
     print("letters:", five.len, "last:", five[five.len - 1]);
 
     if triangle(5) == 15 {
@@ -16,13 +20,20 @@ main {
     }
 
     // `orelse` gives a default when the answer is null
-    print("4 is at", index_of(five, 4) orelse -1, "and 8 is at", index_of(five, 8) orelse -1);
-    if index_of(five, 9) == null {
+    print("4 is at", abc.index_of(five, 4) orelse -1, "and 8 is at", abc.index_of(five, 8) orelse -1);
+    if abc.index_of(five, 9) == null {
         print("9 is not in the first five letters");
     }
 
-    all := first_letters(100);
+    all := abc.first_letters(100);
     if is_full(all) {
         print("a full alphabet has", all.len, "letters");
     }
 }
+
+// is the list as long as the alphabet? (a lone `=` as a whole statement would assign: compare with `==` there)
+bool is_full([int] letters) {
+    <- letters.len == abc.LETTERS;
+}
+
+

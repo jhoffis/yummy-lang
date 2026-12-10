@@ -10,84 +10,85 @@ const std = @import("std");
 
 // yum:begin types
 // Compiled by yumc from the declarations in main.yum, not by the AI.
+pub const LIMIT: u16 = 1000;
 pub const LETTERS: i64 = 26;
 // yum:end types
 
 // yum:begin fn main
 // yum:compiled
-// yum:L10
+// yum:L14
 pub fn main() void {
     const five: std.ArrayList(i64) = first_letters(5);
-    std.debug.print("{s} {d} {s} {d}\n", .{ "letters:", @as(i64, @intCast(five.items.len)), "last:", five.items[@intCast((@as(i64, @intCast(five.items.len)) - 1))] });
-    if ((triangle(5) == 15)) {
-        std.debug.print("{s}\n", .{ "triangle(5) is 15" });
+    std.debug.print("{s} {d} {s} {d}\n", .{ "letters:", @as(i64, @intCast(five.items.len)), "last:", five.items[@intCast((@as(i64, @intCast(five.items.len)) - 1))] }); // L16
+    if ((triangle(5) == 15)) { // L18
+        std.debug.print("{s}\n", .{ "triangle(5) is 15" }); // L19
     }
-    std.debug.print("{s} {d} {s} {d}\n", .{ "4 is at", (index_of(five, 4) orelse -1), "and 8 is at", (index_of(five, 8) orelse -1) });
-    if ((index_of(five, 9) == null)) {
-        std.debug.print("{s}\n", .{ "9 is not in the first five letters" });
+    std.debug.print("{s} {d} {s} {d}\n", .{ "4 is at", (index_of(five, 4) orelse -1), "and 8 is at", (index_of(five, 8) orelse -1) }); // L23
+    if ((index_of(five, 9) == null)) { // L24
+        std.debug.print("{s}\n", .{ "9 is not in the first five letters" }); // L25
     }
     const all: std.ArrayList(i64) = first_letters(100);
-    if (is_full(all)) {
-        std.debug.print("{s} {d} {s}\n", .{ "a full alphabet has", @as(i64, @intCast(all.items.len)), "letters" });
+    if (is_full(all)) { // L29
+        std.debug.print("{s} {d} {s}\n", .{ "a full alphabet has", @as(i64, @intCast(all.items.len)), "letters" }); // L30
     }
 }
 // yum:end fn main
 
+// yum:begin fn is_full
+// yum:compiled
+// yum:L35
+pub fn is_full(letters: std.ArrayList(i64)) bool {
+    return (@as(i64, @intCast(letters.items.len)) == LETTERS); // L36
+}
+// yum:end fn is_full
+
 // yum:begin fn triangle
 // yum:compiled
-// yum:L36
+// yum:L45
 pub fn triangle(n: i64) i64 {
-    // law: triangle(n) == triangle(n - 1) + n given n > 0 && n < 1000
+    // law: triangle(n) == triangle(n - 1) + n given n > 0 && n < LIMIT
     var total: i64 = 0;
-    {
-        const yum_end39: i64 = (n + 1);
+    { // L48
+        const yum_end48: i64 = (n + 1);
         var i: i64 = 1;
-        while (i < yum_end39) : (i += 1) {
-            total += i;
+        while (i < yum_end48) : (i += 1) {
+            total += i; // L49
         }
     }
-    return total;
+    return total; // L51
 }
 // yum:end fn triangle
 
 // yum:begin fn first_letters
 // yum:compiled
-// yum:L46
+// yum:L60
 pub fn first_letters(n: i64) std.ArrayList(i64) {
     var out: std.ArrayList(i64) = .empty;
-    {
-        const yum_end48: i64 = (@as(i64, @min(n, LETTERS)) + 1);
+    { // L62
+        const yum_end62: i64 = (@as(i64, @min(n, LETTERS)) + 1);
         var i: i64 = 1;
-        while (i < yum_end48) : (i += 1) {
-            out.append(std.heap.page_allocator, i) catch @panic("out of memory");
+        while (i < yum_end62) : (i += 1) {
+            out.append(std.heap.page_allocator, i) catch @panic("out of memory"); // L63
         }
     }
-    return out;
+    return out; // L65
 }
 // yum:end fn first_letters
 
-// yum:begin fn is_full
-// yum:compiled
-// yum:L55
-pub fn is_full(letters: std.ArrayList(i64)) bool {
-    return (@as(i64, @intCast(letters.items.len)) == LETTERS);
-}
-// yum:end fn is_full
-
 // yum:begin fn index_of
 // yum:compiled
-// yum:L60
+// yum:L69
 pub fn index_of(xs: std.ArrayList(i64), want: i64) ?i64 {
-    {
-        const yum_end61: i64 = @as(i64, @intCast(xs.items.len));
+    { // L70
+        const yum_end70: i64 = @as(i64, @intCast(xs.items.len));
         var i: i64 = 0;
-        while (i < yum_end61) : (i += 1) {
-            if ((xs.items[@intCast(i)] == want)) {
-                return i;
+        while (i < yum_end70) : (i += 1) {
+            if ((xs.items[@intCast(i)] == want)) { // L71
+                return i; // L72
             }
         }
     }
-    return null;
+    return null; // L75
 }
 // yum:end fn index_of
 
@@ -116,13 +117,13 @@ const yum_law = struct {
     const strs = [_][]const u8{ "", "a", "A", "hello", "Hei verden", " leading", "trailing ", "\xc3\x86\xc3\x98\xc3\x85 \xc3\xa6\xc3\xb8\xc3\xa5", "line\nbreak", "a somewhat longer string with several words in it" };
 };
 
-test "law main.yum:37 (triangle): triangle(n) == triangle(n - 1) + n given n > 0 && n < 1000" {
+test "law main.yum:46 (triangle): triangle(n) == triangle(n - 1) + n given n > 0 && n < LIMIT" {
     var yum_checked: usize = 0;
     const Check = struct {
         fn run(yum_n: i64) !bool {
-            if (!(((yum_n > 0) and (yum_n < 1000)))) return false;
+            if (!(((yum_n > 0) and std.math.compare(yum_n, .lt, LIMIT)))) return false;
             if (!((triangle(yum_n) == (triangle((yum_n - 1)) + yum_n)))) {
-                std.debug.print("\nLAW FAILED  main.yum:37  in fn triangle\n    triangle(n) == triangle(n - 1) + n given n > 0 && n < 1000\n  is false for\n", .{});
+                std.debug.print("\nLAW FAILED  main.yum:46  in fn triangle\n    triangle(n) == triangle(n - 1) + n given n > 0 && n < LIMIT\n  is false for\n", .{});
                 std.debug.print("      n = {d}\n", .{yum_n});
                 return error.LawFailed;
             }
@@ -141,7 +142,7 @@ test "law main.yum:37 (triangle): triangle(n) == triangle(n - 1) + n given n > 0
         if (try Check.run(yum_n)) yum_checked += 1;
     }
     if (yum_checked == 0) {
-        std.debug.print("\nLAW VACUOUS  main.yum:37  in fn triangle\n    triangle(n) == triangle(n - 1) + n given n > 0 && n < 1000\n  no input satisfied `given`, so nothing was checked\n", .{});
+        std.debug.print("\nLAW VACUOUS  main.yum:46  in fn triangle\n    triangle(n) == triangle(n - 1) + n given n > 0 && n < LIMIT\n  no input satisfied `given`, so nothing was checked\n", .{});
         return error.LawVacuous;
     }
 }

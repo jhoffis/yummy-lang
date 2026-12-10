@@ -58,11 +58,12 @@ for dir in "$root"/examples/*/; do
         echo "ok    $name ($target)"
     done
     if [ -f "$work/$name-zig.out" ] && [ -f "$work/$name-c.out" ]; then
-        if cmp -s "$work/$name-zig.out" "$work/$name-c.out"; then
+        # (a C program on Windows ends its lines with \r\n: that is not a difference)
+        if diff -q --strip-trailing-cr "$work/$name-zig.out" "$work/$name-c.out" >/dev/null; then
             echo "same  $name: zig and c print the same"
         else
             echo "FAIL  $name: zig and c print different things"
-            diff "$work/$name-zig.out" "$work/$name-c.out" | head -n 10
+            diff --strip-trailing-cr "$work/$name-zig.out" "$work/$name-c.out" | head -n 10
             fail=1
         fi
     fi

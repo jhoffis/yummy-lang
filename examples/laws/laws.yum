@@ -6,12 +6,12 @@ int clamp(int x, int lo, int hi) {
     law clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi;
     law lo <= x and x <= hi => clamp(x, lo, hi) == x;
     if x < lo {
-        lo;
+        <- lo;
     }
     if x > hi {
-        hi;
+        <- hi;
     }
-    x;
+    <- x;
 }
 
 int largest(int a, int b) {
@@ -19,29 +19,29 @@ int largest(int a, int b) {
     law largest(a, b) >= a and largest(a, b) >= b;
     law largest(a, b) == max(a, b);
     if a > b {
-        a;
+        <- a;
     }
-    b;
+    <- b;
 }
 
 bool is_even(int n) {
     law is_even(n) == is_even(n + 2);
     law is_even(n * 2);
     law not is_even(n * 2 + 1);
-    n % 2 == 0;
+    <- n % 2 == 0;
 }
 
 float average(float a, float b) {
     law average(a, a) == a;
     law a <= b => average(a, b) >= a and average(a, b) <= b;
-    (a + b) / 2.0;
+    <- (a + b) / 2.0;
 }
 
 // a law over a specific integer type tries the edge values that fit it
 u8 halve(u8 n) {
     law halve(n) <= n;
     law halve(n) * 2 == n given n % 2 == 0;
-    n / 2;
+    <- n / 2;
 }
 
 main {

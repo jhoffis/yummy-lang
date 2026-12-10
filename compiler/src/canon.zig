@@ -187,9 +187,16 @@ pub const Printer = struct {
 
     fn stmt(pr: *Printer, s: ast.Stmt, depth: usize) void {
         switch (s) {
+            .@"defer" => |d| {
+                pr.lineStart(0);
+                u.put(&pr.out, "defer");
+                pr.open(depth + 1);
+                pr.block(d.body, depth + 1);
+                pr.close(depth + 1);
+            },
             .intent => |it| {
                 pr.lineStart(it.line);
-                u.putf(&pr.out, "| {s}", .{stripFiller(it.text, pr.filler)});
+                u.putf(&pr.out, "{s} {s}", .{ if (it.fill) "@" else "|", stripFiller(it.text, pr.filler) });
                 if (it.has_block) {
                     pr.open(depth + 1);
                     pr.block(it.children, depth + 1);
@@ -208,7 +215,8 @@ pub const Printer = struct {
             },
             .ret => |r| {
                 pr.lineStart(0);
-                if (r.value) |v| u.putf(&pr.out, "{s}\n", .{v.text}) else u.put(&pr.out, "return\n");
+                // the AI reads the words: `<- v` is `return v`, `X` is `break`, `U` is `continue`
+                if (r.value) |v| u.putf(&pr.out, "return {s}\n", .{v.text}) else u.put(&pr.out, "return\n");
             },
             .call => |c| {
                 pr.lineStart(0);
@@ -310,6 +318,7 @@ pub fn fileText(file: ast.File, filler: []const []const u8, numbered: bool) []co
     for (file.consts) |k| u.put(&pr.out, constText(k));
     for (file.types) |t| u.put(&pr.out, typeText(t));
     for (file.lets) |l| pr.let(l);
+    for (file.fills) |f| u.putf(&pr.out, "@ {s}\n", .{stripFiller(f.text, filler)});
     if (file.attrs.len + file.lets.len + file.types.len + file.consts.len > 0) u.put(&pr.out, "\n");
     for (file.fns, 0..) |f, i| {
         if (i > 0) u.put(&pr.out, "\n");
@@ -325,6 +334,7 @@ pub fn collectCallees(stmts: []const ast.Stmt, out: *std.ArrayList([]const u8)) 
         .bind => |b| collectExpr(b.value, out),
         .ret => |r| if (r.value) |v| collectExpr(v, out),
         .intent => |it| collectCallees(it.children, out),
+        .@"defer" => |d| collectCallees(d.body, out),
         .law => |l| if (l.expr) |e| collectExpr(e, out),
         .assign => |a| {
             collectExpr(a.target, out);
@@ -429,9 +439,9 @@ test "numbered blocks" {
         \\        if i > 1 {
         \\            print(i);
         \\        } else if | it is late {
-        \\            break;
+        \\            X
         \\        } else {
-        \\            continue;
+        \\            U
         \\        } unless | it is night
         \\    }
         \\    | loop for ever {

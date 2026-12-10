@@ -33,39 +33,39 @@ int move_cost(Terrain t, i32 height) {
             base = 3;
         }
     }
-    base + int(height);
+    <- base + int(height);
 }
 
 int hex_distance(Hex a, Hex b) {
     dq := a.q - b.q;
     dr := a.r - b.r;
-    (abs(dq) + abs(dr) + abs(dq + dr)) / 2;
+    <- (abs(dq) + abs(dr) + abs(dq + dr)) / 2;
 }
 
 Tile raise(Tile t, i32 by) {
-    Tile{ at: t.at, terrain: t.terrain, height: t.height + by };
+    <- Tile{ at: t.at, terrain: t.terrain, height: t.height + by };
 }
 
 bool is_long(str name) {
-    name.len > 5;
+    <- name.len > 5;
 }
 
 str terrain_name(Terrain t) {
     match t {
         plain {
-            "plain";
+            <- "plain";
         }
         forest {
-            "forest";
+            <- "forest";
         }
         hill {
-            "hill";
+            <- "hill";
         }
     }
 }
 
 int asked() {
-    total;
+    <- total;
 }
 
 !void save_note(str path) {
@@ -77,5 +77,5 @@ int asked() {
     for i in n {
         append(out, i);
     }
-    out;
+    <- out;
 }

@@ -28,7 +28,7 @@ Entry parse(str line) {
         code = to_int(slice(rest, hash + 1, len(rest)));
         rest = trim(slice(rest, 0, hash));
     }
-    Entry{ level: level, text: rest, code: code };
+    <- Entry{ level: level, text: rest, code: code };
 }
 
 str initials(str name) {
@@ -39,13 +39,13 @@ str initials(str name) {
             out = out + upper(slice(word, 0, 1));
         }
     }
-    out;
+    <- out;
 }
 
 str shout(str s) {
     law len(shout(s)) == len(s) + 1;
     law starts_with(shout(s), upper(s));
-    upper(s) + "!";
+    <- upper(s) + "!";
 }
 
 int sum_csv(str line) {
@@ -54,7 +54,7 @@ int sum_csv(str line) {
     for part in split(line, ",") {
         total += to_int(trim(part)) orelse 0;
     }
-    total;
+    <- total;
 }
 
 main {

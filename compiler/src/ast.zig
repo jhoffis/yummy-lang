@@ -32,6 +32,12 @@ pub const Call = struct {
     args: []Expr,
     line: u32,
     col: u32,
+    /// `a.b.name(args)`: the expression before the last `.name` (`a.b`). It is
+    /// a union (`Loot.coins(3)`), an import name (`abc.triangle(5)`) or an
+    /// object whose method is called (`hero.heal(5)`). The checker turns a
+    /// method call into a call of the method's function, with the object as
+    /// its first argument (`Hero_heal(hero, 5)`), and clears this.
+    recv: ?*Expr = null,
 };
 
 pub const Intent = struct {
@@ -43,6 +49,10 @@ pub const Intent = struct {
     has_block: bool,
     /// Column where the text starts, for lines inside a `| { }` prose block (0 = col + 2).
     text_col: u32 = 0,
+    /// Written with `@` instead of `|`: the AI writes Yum code for it, which yumc
+    /// then compiles like any other code (fill.zig). It is only still in the
+    /// tree while no Yum code has been written for it.
+    fill: bool = false,
 };
 
 /// `§ text`: a note to the AI at this spot (a "by the way"). Unlike a `|` line it
@@ -69,8 +79,14 @@ pub const Ret = struct {
     col: u32,
 };
 
-/// `import "path.yum"` or `import name` (meaning name.yum), relative to the file.
+/// `import abc: abc.yum` or `import shapes: lib/shapes.yum`: a name, then a path
+/// (the rest of the line, relative to the file, no quotes). The other
+/// file's declarations are used through the name: `abc.triangle(5)`.
+/// `import: abc.yum` has no name: the declarations are used as they are.
 pub const Import = struct {
+    /// The name the importing file uses for the other file ("" when silent).
+    name: []const u8,
+    silent: bool = false,
     path: []const u8,
     line: u32,
     col: u32,
@@ -187,6 +203,15 @@ pub const For = struct {
 /// `break` or `continue`.
 pub const Jump = struct { line: u32, col: u32 };
 
+/// `defer free node;` or `defer { ... }`: runs when the block it is in ends,
+/// however it ends (its last line, `<-`, `X`, `U`, or an error passed on).
+/// Several run last first.
+pub const Defer = struct {
+    body: []const Stmt,
+    line: u32,
+    col: u32,
+};
+
 pub const Stmt = union(enum) {
     @"while": While,
     @"for": For,
@@ -203,6 +228,7 @@ pub const Stmt = union(enum) {
     @"if": If,
     assign: Assign,
     match: Match,
+    @"defer": Defer,
 
     pub fn line(s: Stmt) u32 {
         return switch (s) {
@@ -237,6 +263,11 @@ pub const Fn = struct {
     end_line: u32,
     /// `extern T name(...)`: a C function from the headers in `.yumconfig`. No body.
     is_extern: bool = false,
+    /// `priv`: only the file that declares it may use it.
+    is_priv: bool = false,
+    /// A method of a class: its own name (`heal`). The function is named
+    /// `Class_name`, and its first parameter is `self`, the object.
+    method: ?[]const u8 = null,
 
     pub fn returnsValue(f: Fn) bool {
         const t = f.ret_type orelse return false;
@@ -257,9 +288,14 @@ pub const Let = struct {
     value: ?Expr = null,
     line: u32,
     col: u32,
+    /// `priv`: only the file that declares it may use it.
+    is_priv: bool = false,
 };
 
-pub const TypeKind = enum { @"struct", @"enum", @"union", @"opaque" };
+/// A `class` is a struct whose values are objects: made on the heap, used
+/// through references (copying one copies the reference), freed with `free`
+/// or `destroy`, and with methods.
+pub const TypeKind = enum { @"struct", @"enum", @"union", @"opaque", class };
 
 /// A struct field (`name: T = default | desc`), enum value (`name`) or union
 /// variant (`name` or `name: T`).
@@ -282,6 +318,8 @@ pub const TypeDecl = struct {
     col: u32,
     /// `extern type Name`: a pointer to the C type of that name (kind is `opaque`).
     is_extern: bool = false,
+    /// `priv`: only the file that declares it may use it.
+    is_priv: bool = false,
 
     pub fn field(t: TypeDecl, name: []const u8) ?Field {
         for (t.fields) |f| if (u.eql(f.name, name)) return f;
@@ -297,6 +335,8 @@ pub const Const = struct {
     value: Expr,
     line: u32,
     col: u32,
+    /// `priv`: only the file that declares it may use it.
+    is_priv: bool = false,
 };
 
 pub const File = struct {
@@ -308,8 +348,11 @@ pub const File = struct {
     attrs: []Attr,
     types: []TypeDecl = &.{},
     consts: []Const = &.{},
-    /// `import "file.yum"` lines (resolved by project.load).
+    /// `import NAME: PATH` and `import: PATH` lines (resolved by project.load).
     imports: []Import = &.{},
+    /// `@ text` lines at the top level: declarations the AI writes as Yum code
+    /// (fill.zig). Only the parser's own result has them.
+    fills: []Intent = &.{},
 
     pub fn findFn(file: File, name: []const u8) ?*const Fn {
         for (file.fns) |*f| if (u.eql(f.name, name)) return f;
@@ -331,7 +374,11 @@ pub const Diag = struct {
     line: u32,
     col: u32,
     msg: []const u8,
+    /// Other places that explain the error, printed under it.
+    notes: []const Note = &.{},
 };
+
+pub const Note = struct { line: u32, col: u32, msg: []const u8 };
 
 pub const Diags = struct {
     list: std.ArrayList(Diag) = .empty,
@@ -341,6 +388,11 @@ pub const Diags = struct {
     }
     pub fn err(d: *Diags, code: []const u8, line: u32, col: u32, msg: []const u8) void {
         d.add(.err, code, line, col, msg);
+    }
+    /// An error with notes that point at other lines.
+    pub fn errNotes(d: *Diags, code: []const u8, line: u32, col: u32, msg: []const u8, notes: []const Note) void {
+        const owned = u.gpa.dupe(Note, notes) catch u.oom();
+        u.append(Diag, &d.list, .{ .severity = .err, .code = code, .line = line, .col = col, .msg = msg, .notes = owned });
     }
     pub fn warn(d: *Diags, code: []const u8, line: u32, col: u32, msg: []const u8) void {
         d.add(.warn, code, line, col, msg);
@@ -366,21 +418,27 @@ pub const Diags = struct {
         }.lt);
         for (d.list.items) |x| {
             const kind = if (x.severity == .err) u.red("error") else u.yellow("warning");
-            const src_file = sourceOf(x.line);
-            const shown_path = if (src_file) |s| s.path else file_path;
-            const shown_line = if (src_file) |s| x.line - s.base else x.line;
-            u.print("{s}:{d}:{d}: {s} {s}: {s}\n", .{ shown_path, shown_line, x.col, kind, x.code, x.msg });
-            if (x.line >= 1 and x.line <= lines.len) {
-                const src = lines[x.line - 1];
-                u.print("    {s}\n", .{src});
-                var caret: u.Str = .empty;
-                var i: u32 = 1;
-                while (i < x.col) : (i += 1) {
-                    const ch: u8 = if (i - 1 < src.len and src[i - 1] == '\t') '\t' else ' ';
-                    caret.append(u.gpa, ch) catch u.oom();
-                }
-                u.print("    {s}{s}\n", .{ caret.items, u.green("^") });
+            showAt(file_path, lines, x.line, x.col, u.fmt("{s} {s}: {s}", .{ kind, x.code, x.msg }));
+            for (x.notes) |n| showAt(file_path, lines, n.line, n.col, u.fmt("{s}: {s}", .{ u.cyan("note"), n.msg }));
+        }
+    }
+
+    /// `file:line:col: text`, then the source line with a caret under the column.
+    fn showAt(file_path: []const u8, lines: [][]const u8, line: u32, col: u32, text: []const u8) void {
+        const src_file = sourceOf(line);
+        const shown_path = if (src_file) |s| s.path else file_path;
+        const shown_line = if (src_file) |s| line - s.base else line;
+        u.print("{s}:{d}:{d}: {s}\n", .{ shown_path, shown_line, col, text });
+        if (line >= 1 and line <= lines.len) {
+            const src = lines[line - 1];
+            u.print("    {s}\n", .{src});
+            var caret: u.Str = .empty;
+            var i: u32 = 1;
+            while (i < col) : (i += 1) {
+                const ch: u8 = if (i - 1 < src.len and src[i - 1] == '\t') '\t' else ' ';
+                caret.append(u.gpa, ch) catch u.oom();
             }
+            u.print("    {s}{s}\n", .{ caret.items, u.green("^") });
         }
     }
 };
@@ -388,6 +446,72 @@ pub const Diags = struct {
 pub fn findType(file: File, name: []const u8) ?*const TypeDecl {
     for (file.types) |*t| if (u.eql(t.name, name)) return t;
     return null;
+}
+
+// ---- classes (objects) -----------------------------------------------------------
+
+/// The classes of the program being compiled (their names as the program
+/// knows them). Set by `noteClasses`, so that a type name alone says whether
+/// it is an object where no ast.File is at hand.
+pub var class_names: []const []const u8 = &.{};
+
+pub fn noteClasses(file: File) void {
+    var list: std.ArrayList([]const u8) = .empty;
+    for (file.types) |t| if (t.kind == .class) list.append(u.gpa, t.name) catch u.oom();
+    class_names = list.items;
+}
+
+/// Is `t` (a type as written, `!` allowed) an object of a class?
+pub fn isClass(t: []const u8) bool {
+    const b = canFailBase(t);
+    for (class_names) |c| if (u.eql(c, b)) return true;
+    return false;
+}
+
+/// `?T` where `T` is a class: an object, or null.
+pub fn isOptClass(t: []const u8) bool {
+    const b = canFailBase(t);
+    return b.len > 1 and b[0] == '?' and isClass(b[1..]);
+}
+
+/// The method `name` of the class `class`, or null.
+pub fn findMethod(file: File, class: []const u8, name: []const u8) ?*const Fn {
+    for (file.fns) |*f| {
+        const m = f.method orelse continue;
+        if (u.eql(m, name) and f.params.len > 0 and u.eql(f.params[0].ty, class)) return f;
+    }
+    return null;
+}
+
+/// Does changing `e` (a path like `a.b[i].c` whose root variable has the
+/// type `root_ty`) change an object that `e` reaches through a reference,
+/// rather than the root variable itself? `node.value = 3` changes the object
+/// `node` refers to, not `node`.
+pub fn throughObject(file: File, e: Expr, root_ty: []const u8) bool {
+    if (e.kind != .field and e.kind != .index) return false;
+    const base = e.lhs.?.*;
+    const bt = pathType(file, base, root_ty) orelse return false;
+    if (isClass(bt)) return true;
+    return throughObject(file, base, root_ty);
+}
+
+/// The type of a path `a.b[i].c` whose root has the type `root_ty`.
+fn pathType(file: File, e: Expr, root_ty: []const u8) ?[]const u8 {
+    switch (e.kind) {
+        .ident => return canFailBase(root_ty),
+        .field => {
+            const bt = pathType(file, e.lhs.?.*, root_ty) orelse return null;
+            const td = findType(file, canFailBase(bt)) orelse return null;
+            const f = td.field(e.op) orelse return null;
+            return f.ty;
+        },
+        .index => {
+            const bt = canFailBase(pathType(file, e.lhs.?.*, root_ty) orelse return null);
+            if (bt.len >= 2 and bt[0] == '[' and bt[bt.len - 1] == ']') return u.trim(bt[1 .. bt.len - 1]);
+            return null;
+        },
+        else => return null,
+    }
 }
 
 pub fn findConst(file: File, name: []const u8) ?*const Const {
@@ -517,15 +641,6 @@ pub fn findTextBuiltin(name: []const u8) ?FileBuiltin {
     return null;
 }
 
-/// A call alone on a line, in a function that returns a value: when the call
-/// gives a value, that value is returned (like any value alone on a line).
-pub fn callIsReturn(file: File, f: Fn, call: Call) bool {
-    if (!f.returnsValue()) return false;
-    if (std.mem.indexOfScalar(u8, call.name, '.') != null) return true; // `Type.variant(v)`
-    if (file.findFn(call.name)) |callee| return callee.returnsValue();
-    return isValueBuiltin(call.name);
-}
-
 /// Whether a local is changed after its declaration. yumc works this out, so
 /// the source never says `var` or `const`.
 pub const Mut = enum {
@@ -539,9 +654,32 @@ pub const Mut = enum {
 
 pub fn mutability(stmts: []const Stmt, name: []const u8) Mut {
     var m: Mut = .never;
-    scanMut(stmts, name, &m);
+    scanMut(stmts, .{ .name = name }, &m);
     return m;
 }
+
+/// `mutability` of a local of the type `ty`: changing an object the local
+/// refers to (`node.value = 3`, `append(node.kids, k)`) doesn't change the local.
+pub fn mutabilityOf(file: File, stmts: []const Stmt, name: []const u8, ty: []const u8) Mut {
+    var m: Mut = .never;
+    scanMut(stmts, .{ .name = name, .file = file, .ty = ty }, &m);
+    return m;
+}
+
+/// The local whose changes `scanMut` looks for, with its type when known.
+const MutOf = struct {
+    name: []const u8,
+    file: ?File = null,
+    ty: []const u8 = "",
+
+    /// Does changing `target` change the local?
+    fn changes(w: MutOf, target: Expr) bool {
+        const r = rootName(target) orelse return false;
+        if (!u.eql(r, w.name)) return false;
+        if (w.file) |f| if (throughObject(f, target, w.ty)) return false;
+        return true;
+    }
+};
 
 /// The variable at the root of `a.b[i].c`.
 pub fn rootName(e: Expr) ?[]const u8 {
@@ -573,75 +711,78 @@ pub fn isListMutator(name: []const u8) bool {
 /// True if `e` holds a call that changes the list `name` (`pop(name)` in a
 /// larger expression, say).
 pub fn exprMutates(e: Expr, name: []const u8) bool {
+    return exprChanges(e, .{ .name = name });
+}
+
+fn exprChanges(e: Expr, w: MutOf) bool {
     switch (e.kind) {
         .call => {
             const c = e.call.?.*;
             // sort and reverse move the items but not the list itself: a constant list in Zig
-            if (isListMutator(c.name) and !u.eql(c.name, "sort") and !u.eql(c.name, "reverse") and c.args.len > 0) if (rootName(c.args[0])) |r| if (u.eql(r, name)) return true;
-            for (c.args) |a| if (exprMutates(a, name)) return true;
+            if (isListMutator(c.name) and !u.eql(c.name, "sort") and !u.eql(c.name, "reverse") and c.args.len > 0) if (w.changes(c.args[0])) return true;
+            for (c.args) |a| if (exprChanges(a, w)) return true;
             return false;
         },
-        .unary => return exprMutates(e.lhs.?.*, name),
-        .binary, .index => return exprMutates(e.lhs.?.*, name) or exprMutates(e.rhs.?.*, name),
-        .field => return exprMutates(e.lhs.?.*, name),
+        .unary => return exprChanges(e.lhs.?.*, w),
+        .binary, .index => return exprChanges(e.lhs.?.*, w) or exprChanges(e.rhs.?.*, w),
+        .field => return exprChanges(e.lhs.?.*, w),
         .struct_lit => {
-            for (e.fields) |fi| if (exprMutates(fi.value, name)) return true;
+            for (e.fields) |fi| if (exprChanges(fi.value, w)) return true;
             return false;
         },
         .list => {
-            for (e.items) |it| if (exprMutates(it, name)) return true;
+            for (e.items) |it| if (exprChanges(it, w)) return true;
             return false;
         },
         else => return false,
     }
 }
 
-fn condMutates(c: Cond, name: []const u8) bool {
+fn condMutates(c: Cond, w: MutOf) bool {
     return switch (c) {
-        .expr => |e| exprMutates(e, name),
+        .expr => |e| exprChanges(e, w),
         .prose => false,
     };
 }
 
-fn scanMut(stmts: []const Stmt, name: []const u8, m: *Mut) void {
+fn scanMut(stmts: []const Stmt, w: MutOf, m: *Mut) void {
     for (stmts) |s| switch (s) {
         .assign => |a| {
-            if (exprMutates(a.value, name)) m.* = .code;
-            if (rootName(a.target)) |r| if (u.eql(r, name)) {
-                m.* = .code;
-            };
+            if (exprChanges(a.value, w)) m.* = .code;
+            if (w.changes(a.target)) m.* = .code;
         },
         .call => |c| {
             const cp: Expr = .{ .kind = .call, .text = c.name, .call = @constCast(&c) };
-            if (exprMutates(cp, name)) m.* = .code;
+            if (exprChanges(cp, w)) m.* = .code;
         },
-        .bind => |b| if (exprMutates(b.value, name)) {
+        .bind => |b| if (exprChanges(b.value, w)) {
             m.* = .code;
         },
         .ret => |r| if (r.value) |v| {
-            if (exprMutates(v, name)) m.* = .code;
+            if (exprChanges(v, w)) m.* = .code;
         },
         .intent => |it| {
-            if (m.* == .never and hasWord(it.text, name)) m.* = .prose;
-            scanMut(it.children, name, m);
+            if (m.* == .never and hasWord(it.text, w.name)) m.* = .prose;
+            scanMut(it.children, w, m);
         },
-        .explicit => |e| if (m.* == .never and hasWord(e.raw, name)) {
+        .explicit => |e| if (m.* == .never and hasWord(e.raw, w.name)) {
             m.* = .prose;
         },
         .@"if" => |f| {
-            if (condMutates(f.cond, name)) m.* = .code;
-            scanMut(f.then, name, m);
-            if (f.else_body) |eb| scanMut(eb, name, m);
+            if (condMutates(f.cond, w)) m.* = .code;
+            scanMut(f.then, w, m);
+            if (f.else_body) |eb| scanMut(eb, w, m);
         },
-        .@"while" => |w| {
-            if (condMutates(w.cond, name)) m.* = .code;
-            scanMut(w.body, name, m);
+        .@"while" => |wh| {
+            if (condMutates(wh.cond, w)) m.* = .code;
+            scanMut(wh.body, w, m);
         },
-        .@"for" => |f| scanMut(f.body, name, m),
+        .@"for" => |f| scanMut(f.body, w, m),
         .match => |mm| {
-            if (exprMutates(mm.value, name)) m.* = .code;
-            for (mm.cases) |cs| scanMut(cs.body, name, m);
+            if (exprChanges(mm.value, w)) m.* = .code;
+            for (mm.cases) |cs| scanMut(cs.body, w, m);
         },
+        .@"defer" => |d| scanMut(d.body, w, m),
         else => {},
     };
 }
@@ -663,7 +804,7 @@ pub fn cKind(file: File, t: []const u8) ?CKind {
     return switch (td.kind) {
         .@"enum" => .@"enum",
         .@"opaque" => if (td.is_extern) .handle else null,
-        .@"union" => null,
+        .@"union", .class => null,
         .@"struct" => if (cStruct(file, td.*)) .@"struct" else null,
     };
 }

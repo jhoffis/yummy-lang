@@ -17,6 +17,8 @@ const std = @import("std");
 const u = @import("util.zig");
 const ast = @import("ast.zig");
 const canon = @import("canon.zig");
+const refs = @import("refs.zig");
+const lower = @import("lower.zig");
 const Config = @import("config.zig").Config;
 
 // ---- names and types --------------------------------------------------------------
@@ -54,6 +56,7 @@ pub fn zigType(t: []const u8) []const u8 {
     if (u.eql(t, "float")) return "f64";
     if (u.eql(t, "str")) return "[]const u8";
     if (u.eql(t, "never")) return "noreturn";
+    if (ast.isClass(t)) return u.fmt("*{s}", .{t});
     return t; // bool, void, user types
 }
 
@@ -274,6 +277,8 @@ pub const Cx = struct {
                     u.putf(&s, "{s} .{s} = {s}", .{ if (i > 0) "," else "", ident(f.name), if (ft) |t| cx.stored(f.value, t) else cx.expr(f.value) });
                 }
                 u.put(&s, if (e.fields.len > 0) " }" else "}");
+                // an object of a class lives on the heap until `free` or `destroy`
+                if (td != null and td.?.kind == .class) return u.fmt("yum_mem.new({s}, {s})", .{ e.op, s.items });
                 return s.items;
             },
             .list => return cx.listLit(e, null),
@@ -390,6 +395,7 @@ pub const Cx = struct {
             // @abs of a signed integer gives the unsigned type: convert it back
             return u.fmt("@as({s}, @intCast(@abs(@as({s}, {s}))))", .{ zigType(at), zigType(at), a });
         }
+        if (u.eql(name, "free") or u.eql(name, "destroy")) return u.fmt("yum_mem.{s}({s})", .{ name, a });
         if (u.eql(name, "assert")) {
             return u.fmt("if (!({s})) @panic(\"assert failed on line {d}: {s}\")", .{ a, c.line, escape(arg.text) });
         }
@@ -552,6 +558,103 @@ const fs_helpers = [_]struct { name: []const u8, code: []const u8 }{
     },
 };
 
+/// The Zig behind objects of classes: `Name{ ... }`, `free` and `destroy` (SPEC.md 4.3b).
+const mem_helpers =
+    \\const yum_mem = struct {
+    \\    const yum_a = std.heap.smp_allocator;
+    \\    fn yum_oom() noreturn {
+    \\        @panic("out of memory");
+    \\    }
+    \\    pub fn new(comptime T: type, yum_v: T) *T {
+    \\        const yum_p = yum_a.create(T) catch yum_oom();
+    \\        yum_p.* = yum_v;
+    \\        return yum_p;
+    \\    }
+    \\    /// The object, and the lists it holds; not the objects it points to.
+    \\    pub fn free(yum_p: anytype) void {
+    \\        switch (@typeInfo(@TypeOf(yum_p))) {
+    \\            .optional => if (yum_p) |yum_q| free(yum_q),
+    \\            else => release(@typeInfo(@TypeOf(yum_p)).pointer.child)(@intFromPtr(yum_p)),
+    \\        }
+    \\    }
+    \\    /// The object and every object it reaches, each once (cycles too).
+    \\    pub fn destroy(yum_p: anytype) void {
+    \\        var yum_w: Walk = .{};
+    \\        defer yum_w.seen.deinit(yum_a);
+    \\        defer yum_w.todo.deinit(yum_a);
+    \\        reach(@TypeOf(yum_p), &yum_p, &yum_w);
+    \\        while (yum_w.todo.pop()) |yum_job| yum_job.visit(yum_job.addr, &yum_w);
+    \\        for (yum_w.seen.keys(), yum_w.seen.values()) |yum_k, yum_f| yum_f(yum_k);
+    \\    }
+    \\    const Job = struct { addr: usize, visit: *const fn (usize, *Walk) void };
+    \\    const Walk = struct {
+    \\        seen: std.AutoArrayHashMapUnmanaged(usize, *const fn (usize) void) = .empty,
+    \\        todo: std.ArrayList(Job) = .empty,
+    \\    };
+    \\    fn isClass(comptime T: type) bool {
+    \\        return @typeInfo(T) == .@"struct" and @hasDecl(T, "yum_class");
+    \\    }
+    \\    fn isList(comptime T: type) bool {
+    \\        return @typeInfo(T) == .@"struct" and @hasField(T, "items") and @hasField(T, "capacity");
+    \\    }
+    \\    fn reach(comptime T: type, yum_v: *const T, yum_w: *Walk) void {
+    \\        switch (@typeInfo(T)) {
+    \\            .pointer => |yum_i| if (yum_i.size == .one and comptime isClass(yum_i.child)) {
+    \\                const yum_got = yum_w.seen.getOrPut(yum_a, @intFromPtr(yum_v.*)) catch yum_oom();
+    \\                if (yum_got.found_existing) return;
+    \\                yum_got.value_ptr.* = release(yum_i.child);
+    \\                yum_w.todo.append(yum_a, .{ .addr = @intFromPtr(yum_v.*), .visit = visit(yum_i.child) }) catch yum_oom();
+    \\            },
+    \\            .optional => |yum_i| if (yum_v.*) |*yum_x| reach(yum_i.child, yum_x, yum_w),
+    \\            .@"struct" => |yum_i| if (comptime isList(T)) {
+    \\                for (yum_v.items) |*yum_x| reach(@TypeOf(yum_x.*), yum_x, yum_w);
+    \\            } else {
+    \\                inline for (yum_i.field_names, yum_i.field_types) |yum_n, yum_t| reach(yum_t, &@field(yum_v.*, yum_n), yum_w);
+    \\            },
+    \\            .@"union" => |yum_i| if (yum_i.tag_type != null) switch (yum_v.*) {
+    \\                inline else => |*yum_x| reach(@TypeOf(yum_x.*), yum_x, yum_w),
+    \\            },
+    \\            else => {},
+    \\        }
+    \\    }
+    \\    fn visit(comptime T: type) *const fn (usize, *Walk) void {
+    \\        return &struct {
+    \\            fn f(yum_addr: usize, yum_w: *Walk) void {
+    \\                const yum_p: *T = @ptrFromInt(yum_addr);
+    \\                const yum_i = @typeInfo(T).@"struct";
+    \\                inline for (yum_i.field_names, yum_i.field_types) |yum_n, yum_t| reach(yum_t, &@field(yum_p.*, yum_n), yum_w);
+    \\            }
+    \\        }.f;
+    \\    }
+    \\    fn release(comptime T: type) *const fn (usize) void {
+    \\        return &struct {
+    \\            fn f(yum_addr: usize) void {
+    \\                const yum_p: *T = @ptrFromInt(yum_addr);
+    \\                drop(T, yum_p);
+    \\                yum_a.destroy(yum_p);
+    \\            }
+    \\        }.f;
+    \\    }
+    \\    /// The lists inside a value (lists are held by value; objects are not).
+    \\    fn drop(comptime T: type, yum_v: *T) void {
+    \\        switch (@typeInfo(T)) {
+    \\            .optional => |yum_i| if (yum_v.*) |*yum_x| drop(yum_i.child, yum_x),
+    \\            .@"struct" => |yum_i| if (comptime isList(T)) {
+    \\                for (yum_v.items) |*yum_x| drop(@TypeOf(yum_x.*), yum_x);
+    \\                yum_v.deinit(std.heap.page_allocator);
+    \\            } else {
+    \\                inline for (yum_i.field_names, yum_i.field_types) |yum_n, yum_t| drop(yum_t, &@field(yum_v.*, yum_n));
+    \\            },
+    \\            .@"union" => |yum_i| if (yum_i.tag_type != null) switch (yum_v.*) {
+    \\                inline else => |*yum_x| drop(@TypeOf(yum_x.*), yum_x),
+    \\            },
+    \\            else => {},
+    \\        }
+    \\    }
+    \\};
+    \\
+;
+
 /// The compiler-owned `builtins` section: the helpers that `code` (the
 /// The Zig behind the text builtins (SPEC.md 5.4f).
 const str_helpers =
@@ -655,7 +758,7 @@ pub fn builtinsSection(cfg: Config, code: []const u8) []const u8 {
         if (std.mem.indexOf(u8, code, u.fmt("yum_fs.{s}(", .{h.name})) == null) continue;
         u.putf(&body, "\n{s}\n", .{h.code});
     }
-    const helpers: []const u8 = u.fmt("{s}{s}", .{ if (std.mem.indexOf(u8, code, "yum_c.") != null) c_helpers else "", if (std.mem.indexOf(u8, code, "yum_str.") != null) str_helpers else "" });
+    const helpers: []const u8 = u.fmt("{s}{s}{s}", .{ if (std.mem.indexOf(u8, code, "yum_c.") != null) c_helpers else "", if (std.mem.indexOf(u8, code, "yum_str.") != null) str_helpers else "", if (std.mem.indexOf(u8, code, "yum_mem.") != null) mem_helpers else "" });
     if (body.items.len == 0 and helpers.len == 0) return "";
     if (body.items.len == 0) return u.fmt("{s} yum:begin builtins\n{s} Compiled by yumc for the builtins and calls to and from C, not by the AI.\n{s}{s} yum:end builtins", .{ cfg.comment(), cfg.comment(), helpers, cfg.comment() });
     const cp = cfg.comment();
@@ -698,11 +801,12 @@ pub fn typesBody(file: ast.File, keep: ?[]const bool) []const u8 {
             .@"struct" => u.putf(&s, "pub const {s} = {s}struct {{\n", .{ td.name, if (lib_mode and ast.cStruct(file, td)) "extern " else "" }),
             .@"enum" => u.putf(&s, "pub const {s} = enum{s} {{\n", .{ td.name, if (lib_mode) "(c_int)" else "" }),
             .@"union" => u.putf(&s, "pub const {s} = union(enum) {{\n", .{td.name}),
+            .class => u.putf(&s, "pub const {s} = struct {{\n    pub const yum_class = {{}};\n", .{td.name}),
         }
         for (td.fields) |f| {
             if (f.desc) |d| u.putf(&s, "    /// {s}\n", .{d});
             switch (td.kind) {
-                .@"struct" => {
+                .@"struct", .class => {
                     u.putf(&s, "    {s}: {s}", .{ ident(f.name), zigType(f.ty.?) });
                     if (f.default) |d| {
                         u.putf(&s, " = {s}", .{cx.exprAs(d, f.ty.?)});
@@ -738,6 +842,7 @@ fn zeroValue(file: ast.File, t: []const u8, depth: usize) []const u8 {
     if (depth > 16) return "undefined";
     switch (td.kind) {
         .@"opaque" => return "undefined",
+        .class => return "undefined",
         .@"enum" => return u.fmt("{s}.{s}", .{ td.name, ident(td.fields[0].name) }),
         .@"union" => {
             const f = td.fields[0];
@@ -773,6 +878,9 @@ pub const Hole = struct {
     children: []const u8 = "",
     /// The code, once known.
     code: ?[]const u8 = null,
+    /// What each `$name` in the text is in the compiled code, one line each
+    /// (refs.describe), for the prompt.
+    refs: []const []const u8 = &.{},
 
     /// Marker text after `yum:hole L<n> `; the identity of the hole.
     pub fn key(h: Hole) []const u8 {
@@ -785,15 +893,40 @@ pub const Hole = struct {
     }
 };
 
+/// What each `$name` in a hole's text is at that point of the function, as
+/// lines for the AI. A name given twice is described once.
+pub fn holeRefs(cx: *Cx, text: []const u8, lang: refs.Lang) []const []const u8 {
+    if (!refs.has(text)) return &.{};
+    var out: std.ArrayList([]const u8) = .empty;
+    var seen: std.ArrayList([]const u8) = .empty;
+    for (refs.scan(text)) |r| {
+        const written = r.written(text);
+        var dup = false;
+        for (seen.items) |s| dup = dup or u.eql(s, written);
+        if (dup) continue;
+        u.append([]const u8, &seen, written);
+        const t: refs.Target = if (cx.lookup(r.root)) |v|
+            .{ .kind = if (cx.isParam(r.root) != null) .param else .local, .name = r.root, .ty = v.ty }
+        else
+            refs.global(cx.file, r.root) orelse continue;
+        if (refs.describe(cx.file, lang, t, r.path)) |line| u.append([]const u8, &out, line);
+    }
+    return out.items;
+}
+
 pub const Compiled = struct {
     /// Function (and prose-law tests) with `// yum:fill <id>` placeholder lines.
     skeleton: []const u8,
     holes: []Hole,
+    /// Prose lines and conditions that yumc compiled itself (lower.zig).
+    lowered: usize = 0,
 };
 
 const Emitter = struct {
     cx: Cx,
     filler: []const []const u8,
+    /// Prose that needed no hole (lower.zig).
+    lowered: usize = 0,
     out: u.Str = .empty,
     holes: std.ArrayList(Hole) = .empty,
     laws_out: u.Str = .empty,
@@ -813,13 +946,8 @@ const Emitter = struct {
 
     fn newHole(em: *Emitter, kind: HoleKind, text: []const u8, src_line: u32) *Hole {
         const id = u.fmt("{s}.{d}", .{ em.cx.f.?.name, em.holes.items.len + 1 });
-        u.append(Hole, &em.holes, .{ .id = id, .kind = kind, .text = canon.stripFiller(text, em.filler), .line = src_line });
+        u.append(Hole, &em.holes, .{ .id = id, .kind = kind, .text = canon.stripFiller(text, em.filler), .line = src_line, .refs = holeRefs(&em.cx, text, .zig) });
         return &em.holes.items[em.holes.items.len - 1];
-    }
-
-    /// A call alone on a line that gives the function's result.
-    fn returnsHere(em: *Emitter, s: ast.Stmt) bool {
-        return s == .call and ast.callIsReturn(em.cx.file, em.cx.f.?, s.call);
     }
 
     fn block(em: *Emitter, stmts: []const ast.Stmt, depth: usize) void {
@@ -827,7 +955,7 @@ const Emitter = struct {
         defer em.cx.scope.shrinkRetainingCapacity(mark);
         for (stmts, 0..) |s, i| {
             if (s == .bind) em.bind(s.bind, stmts[i + 1 ..], depth) else em.stmt(s, depth);
-            if (s == .ret or s == .@"break" or s == .@"continue" or em.returnsHere(s)) break; // the rest can never run (W105)
+            if (s == .ret or s == .@"break" or s == .@"continue") break; // the rest can never run (W105)
         }
     }
 
@@ -841,6 +969,11 @@ const Emitter = struct {
         switch (cond) {
             .expr => |e| em.line(depth, u.fmt("{s}{s}{s}", .{ open, em.cx.expr(e), close })),
             .prose => |text| {
+                if (lower.cond(&em.cx, text, em.filler)) |e| {
+                    em.lowered += 1;
+                    em.line(depth, u.fmt("{s}{s}{s}", .{ open, em.cx.expr(e), close }));
+                    return;
+                }
                 const h = em.newHole(.cond, text, src_line);
                 em.line(depth, open);
                 em.line(depth + 1, u.fmt("// yum:fill {s}", .{h.id}));
@@ -859,6 +992,7 @@ const Emitter = struct {
             .@"while" => |w| w.line,
             .@"for" => |f| f.line,
             .match => |m| m.line,
+            .@"defer" => |d| d.line,
             else => 0,
         };
         switch (s) {
@@ -873,12 +1007,17 @@ const Emitter = struct {
                     const h = em.newHole(.block, it.text, it.line);
                     h.children = children;
                     em.line(depth, u.fmt("// yum:fill {s}", .{h.id}));
+                } else if (lower.stmt(&em.cx, it.text, em.filler, it.line)) |code| {
+                    // a sentence yumc can compile itself: no hole, no AI
+                    em.lowered += 1;
+                    em.line(depth, u.fmt("// | {s}", .{refs.plain(it.text)}));
+                    em.stmt(code, depth);
                 } else {
                     const h = em.newHole(.stmt, it.text, it.line);
                     em.line(depth, u.fmt("// yum:fill {s}", .{h.id}));
                 }
             },
-            .hint => |h| em.line(depth, u.fmt("// § {s}", .{h.text})),
+            .hint => |h| em.line(depth, u.fmt("// § {s}", .{refs.plain(h.text)})),
             .explicit => |e| {
                 em.line(depth, u.fmt("// yum:L{d} explicit", .{e.line}));
                 for (dedent(e.raw)) |l| em.line(if (l.len > 0) depth else 0, l);
@@ -886,13 +1025,7 @@ const Emitter = struct {
             .ret => |r| {
                 if (r.value) |v| em.returnValue(v, depth) else em.line(depth, "return;");
             },
-            .call => |c| {
-                if (em.returnsHere(s)) {
-                    const cp = u.gpa.create(ast.Call) catch u.oom();
-                    cp.* = c;
-                    em.returnValue(.{ .kind = .call, .text = c.name, .call = cp }, depth);
-                } else em.line(depth, u.fmt("{s};", .{em.cx.call(c)}));
-            },
+            .call => |c| em.line(depth, u.fmt("{s};", .{em.cx.call(c)})),
             .attr => |a| em.line(depth, u.fmt("// ~ {s}: {s}", .{ a.key, a.value })),
             .law => |l| if (l.expr == null) {
                 const h = em.newHole(.law, u.trim(l.text[1..]), l.line);
@@ -935,6 +1068,11 @@ const Emitter = struct {
                 em.line(depth, "}");
             },
             .@"for" => |f| em.forStmt(f, depth),
+            .@"defer" => |d| {
+                em.line(depth, "defer {");
+                em.block(d.body, depth + 1);
+                em.line(depth, "}");
+            },
             .@"break" => em.line(depth, "break;"),
             .@"continue" => em.line(depth, "continue;"),
             .match => |m| {
@@ -969,7 +1107,7 @@ const Emitter = struct {
         }
         const ty = baseType(b.ty orelse em.cx.typeOf(b.value));
         const v = em.cx.stored(b.value, ty);
-        const mut: ast.Mut = if (b.is_const) .never else ast.mutability(rest, b.name);
+        const mut: ast.Mut = if (b.is_const) .never else ast.mutabilityOf(em.cx.file, rest, b.name, ty);
         u.append(Var, &em.cx.scope, .{ .name = b.name, .ty = ty, .mutable = mut != .never });
         em.line(depth, u.fmt("{s} {s}: {s} = {s};", .{ if (mut == .never) "const" else "var", ident(b.name), zigType(ty), v }));
         // only prose mentions it: it may or may not change it
@@ -1097,7 +1235,7 @@ pub fn compileFn(file: ast.File, f: ast.Fn, filler: []const []const u8) Compiled
     em.block(f.body, 1);
     em.line(0, "}");
     u.put(&em.out, em.laws_out.items);
-    return .{ .skeleton = em.out.items, .holes = em.holes.items };
+    return .{ .skeleton = em.out.items, .holes = em.holes.items, .lowered = em.lowered };
 }
 
 // ---- C: `extern` functions, and the exports and header of a library -----------------
@@ -1441,7 +1579,7 @@ test "compile a function" {
         \\    if q.hp < 0 {
         \\        q.hp = 0;
         \\    }
-        \\    q;
+        \\    <- q;
         \\}
     ;
     var d: ast.Diags = .{};

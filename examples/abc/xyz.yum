@@ -1,0 +1,12 @@
+
+priv u16 LIMIT :: 1000;
+
+// 1 + 2 + ... + n
+int triangle(int n) {
+    law triangle(n) == triangle(n - 1) + n given n > 0 && n < LIMIT;
+    total := 0;
+    for i in 1..n + 1 {
+        total += i;
+    }
+    <- total;
+}

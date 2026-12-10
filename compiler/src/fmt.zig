@@ -99,11 +99,11 @@ pub fn format(source: []const u8) []const u8 {
         indent(&out, depth + extra);
         u.putf(&out, "{s}\n", .{t});
 
-        const prose = t[0] == '|' or t[0] == '~' or u.startsWith(t, "§");
+        const prose = t[0] == '|' or t[0] == '@' or t[0] == '~' or u.startsWith(t, "§");
         if (prose) {
             // free text: only `| (` opens something (prose over several lines)
             const last = if (code.len > 0) code[code.len - 1] else 0;
-            if (t[0] == '|' and (last == '(' or u.eql(code, "| {"))) {
+            if ((t[0] == '|' or t[0] == '@') and (last == '(' or u.eql(code, "| {"))) {
                 in_prose = true;
                 prose_end = if (last == '(') ')' else '}';
             }
@@ -150,7 +150,7 @@ test "format" {
         \\
         \\
         \\int twice(int n) {
-        \\n * 2;
+        \\<- n * 2;
         \\}
         \\main {
         \\  hero := Hero{
@@ -181,7 +181,7 @@ test "format" {
         \\}
         \\
         \\int twice(int n) {
-        \\    n * 2;
+        \\    <- n * 2;
         \\}
         \\main {
         \\    hero := Hero{

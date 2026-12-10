@@ -1,5 +1,5 @@
 // Imports may form cycles: every file is loaded once.
-import "../mathx.yum"
+import m: ../mathx.yum
 
 struct Rect { int w, int h }
 
@@ -13,10 +13,10 @@ PI :: 3.14159;
 float area(Shape s) {
     match s {
         rect(r) {
-            float(clamp(r.w * r.h, 0, MAX_AREA));
+            <- float(m.clamp(r.w * r.h, 0, m.MAX_AREA));
         }
         circle(radius) {
-            PI * radius * radius;
+            <- PI * radius * radius;
         }
     }
 }

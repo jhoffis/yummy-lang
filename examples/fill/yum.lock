@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "source": "fill.yum",
+  "target": "zig",
+  "prelude_hash": "3779de35844522cd",
+  "fns": [
+    {
+      "name": "main",
+      "hash": "7df52a09b43c35df",
+      "gen_hash": "f3c03288a5544010",
+      "canon": "main() {1\nbasket := [ Item{ name: \"tea\", price: 30 }, Item{ name: \"bread\", price: 25 }, Item{ name: \"jam\", price: 45 }, ]\nfor item in basket {2\nprint(item.name + \":\", item.price)\n}2\nprint(\"total:\", total(basket))\nif total(basket) > 90 {2\nprint(\"that is a lot\")\n}2 else {2\nprint(\"cheap\")\n}2\n}1\n",
+      "gen_canon": "main() {1\nbasket := [ Item{ name: \"tea\", price: 30 }, Item{ name: \"bread\", price: 25 }, Item{ name: \"jam\", price: 45 }, ]\nfor item in basket {2\nprint(item.name + \":\", item.price)\n}2\nprint(\"total:\", total(basket))\nif total(basket) > 90 {2\nprint(\"that is a lot\")\n}2 else {2\nprint(\"cheap\")\n}2\n}1\n",
+      "gen_ctx": "9a4a073f13462243"
+    },
+    {
+      "name": "total",
+      "hash": "10d5440991d4f253",
+      "gen_hash": "12d7ebe5d28da0e0",
+      "canon": "int total([Item] items) {1\nsum := 0\nfor item in items {2\nsum += item.price\n}2\nsum\n}1\n",
+      "gen_canon": "int total([Item] items) {1\nsum := 0\nfor item in items {2\nsum += item.price\n}2\nsum\n}1\n",
+      "gen_ctx": "1c926ed5e85e865a"
+    }
+  ]
+}

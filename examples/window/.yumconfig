@@ -1,0 +1,4 @@
+# window example: open a GLFW window from prose (see ../README.md)
+target = zig
+main   = window.yum
+deps   = glfw               # system library the | lines may use; install GLFW first

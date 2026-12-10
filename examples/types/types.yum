@@ -26,7 +26,7 @@ Hero heal(Hero h, int amount) {
     law heal(Hero{ name: "a", class: Class.mage, hp: 10 }, amount).hp <= MAX_HP given amount >= 0;
     out := h;
     out.hp = min(out.hp + amount, MAX_HP);
-    out;
+    <- out;
 }
 
 Hero open_chest(Hero h, Loot loot) {
@@ -46,19 +46,19 @@ Hero open_chest(Hero h, Loot loot) {
         }
     }
     turns++;
-    out;
+    <- out;
 }
 
 str title(Class c) {
     match c {
         warrior {
-            "the Brave";
+            <- "the Brave";
         }
         mage {
-            "the Wise";
+            <- "the Wise";
         }
         rogue {
-            "the Quick";
+            <- "the Quick";
         }
     }
 }

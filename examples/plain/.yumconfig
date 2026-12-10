@@ -1,0 +1,3 @@
+# plain example: prose that yumc compiles itself, with no AI (see ../README.md)
+target = zig
+main   = plain.yum

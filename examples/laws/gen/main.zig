@@ -14,13 +14,13 @@ const std = @import("std");
 pub fn clamp(x: i64, lo: i64, hi: i64) i64 {
     // law: clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi
     // law: lo <= x and x <= hi => clamp(x, lo, hi) == x
-    if ((x < lo)) {
-        return lo;
+    if ((x < lo)) { // L8
+        return lo; // L9
     }
-    if ((x > hi)) {
-        return hi;
+    if ((x > hi)) { // L11
+        return hi; // L12
     }
-    return x;
+    return x; // L14
 }
 // yum:end fn clamp
 
@@ -31,10 +31,10 @@ pub fn largest(a: i64, b: i64) i64 {
     // law: largest(a, b) == largest(b, a)
     // law: largest(a, b) >= a and largest(a, b) >= b
     // law: largest(a, b) == max(a, b)
-    if ((a > b)) {
-        return a;
+    if ((a > b)) { // L21
+        return a; // L22
     }
-    return b;
+    return b; // L24
 }
 // yum:end fn largest
 
@@ -45,7 +45,7 @@ pub fn is_even(n: i64) bool {
     // law: is_even(n) == is_even(n + 2)
     // law: is_even(n * 2)
     // law: not is_even(n * 2 + 1)
-    return (@rem(n, 2) == 0);
+    return (@rem(n, 2) == 0); // L31
 }
 // yum:end fn is_even
 
@@ -55,7 +55,7 @@ pub fn is_even(n: i64) bool {
 pub fn average(a: f64, b: f64) f64 {
     // law: average(a, a) == a
     // law: a <= b => average(a, b) >= a and average(a, b) <= b
-    return ((a + b) / 2.0);
+    return ((a + b) / 2.0); // L37
 }
 // yum:end fn average
 
@@ -65,7 +65,7 @@ pub fn average(a: f64, b: f64) f64 {
 pub fn halve(n: u8) u8 {
     // law: halve(n) <= n
     // law: halve(n) * 2 == n given n % 2 == 0
-    return @divTrunc(n, 2);
+    return @divTrunc(n, 2); // L44
 }
 // yum:end fn halve
 
@@ -73,11 +73,11 @@ pub fn halve(n: u8) u8 {
 // yum:compiled
 // yum:L47
 pub fn main() void {
-    std.debug.print("{s} {d}\n", .{ "clamp(15, 0, 10) =", clamp(15, 0, 10) });
-    std.debug.print("{s} {d}\n", .{ "largest(3, 7) =", largest(3, 7) });
-    std.debug.print("{s} {s}\n", .{ "is_even(42) =", if (is_even(42)) "true" else "false" });
-    std.debug.print("{s} {d}\n", .{ "average(1.5, 2.5) =", @as(f64, average(1.5, 2.5)) });
-    std.debug.print("{s} {d}\n", .{ "halve(200) =", halve(200) });
+    std.debug.print("{s} {d}\n", .{ "clamp(15, 0, 10) =", clamp(15, 0, 10) }); // L48
+    std.debug.print("{s} {d}\n", .{ "largest(3, 7) =", largest(3, 7) }); // L49
+    std.debug.print("{s} {s}\n", .{ "is_even(42) =", if (is_even(42)) "true" else "false" }); // L50
+    std.debug.print("{s} {d}\n", .{ "average(1.5, 2.5) =", @as(f64, average(1.5, 2.5)) }); // L51
+    std.debug.print("{s} {d}\n", .{ "halve(200) =", halve(200) }); // L52
 }
 // yum:end fn main
 

@@ -2,8 +2,11 @@
 // file, so it stops there: they are kept apart from errors.yum, whose
 // mistakes are found afterwards. Run: yumc check syntax.yum
 
+struct Character {                      // E049: never closed; yumc says so here, not at `main {`
+    int hp
+
 main {
-    n := 3
+    n := 3                              // E034: no `;`; the caret shows where it goes
     limit :: 10;
     if n = 3 {                          // E036: can't assign in a condition; compare with `==`
         print("three");

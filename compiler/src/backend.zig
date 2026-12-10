@@ -72,6 +72,9 @@ pub fn generate(cfg: Config, req: Request) ![]const u8 {
         u.print("{s} {s} via {s} ({s}, effort {s}, sending ~{s} tokens)...\n", .{ u.cyan("yumc:"), req.label, backend_name, req.model, req.effort, kilo(est) });
     }
     var usage: Usage = .{ .calls = 1 };
+    // a model can think for a minute: show that yumc is waiting, not stuck
+    const task = u.Task.begin(if (req.quiet) "asking the AI" else u.fmt("waiting for {s}", .{req.model}));
+    defer task.end();
     const text = switch (cfg.backend) {
         .claude_cli => try claudeCli(req, &usage),
         .api => try api(req, &usage),
@@ -104,7 +107,7 @@ fn claudeCli(req: Request, usage: *Usage) ![]const u8 {
     try u.writeFile(sys_path, req.system);
     try u.writeFile(prompt_path, req.user);
     const r = u.run(&.{
-        "sh",       "-c",
+        u.shell() catch "sh", "-c",
         "exec claude -p --tools '' --no-session-persistence --output-format json --system-prompt-file \"$1\" --model \"$2\" --effort \"$3\" < \"$4\"",
         "yumc",     sys_path,
         req.model,  req.effort,

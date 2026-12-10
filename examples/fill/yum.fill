@@ -1,0 +1,28 @@
+# Yum code the AI wrote for the `@` lines (SPEC.md 5.1d). Written by yumc; commit it.
+# yumc compiles what is here. An `@` line is written again when its text changes,
+# when this code no longer compiles, or with `yumc build --redo=NAME` / `--force`.
+# One entry: `@ file | function (- at the top level) | text`, the code, `@end`.
+
+@ fill.yum | - | a function `total` that adds up the prices of a list of items
+int total([Item] items) {
+    sum := 0;
+    for item in items {
+        sum += item.price;
+    }
+    <- sum;
+}
+@end
+
+@ fill.yum | main | print each item of $basket as "name: price"
+for item in basket {
+    print(item.name + ":", item.price);
+}
+@end
+
+@ fill.yum | main | if the total of $basket is over 90 print "that is a lot", otherwise print "cheap"
+if total(basket) > 90 {
+    print("that is a lot");
+} else {
+    print("cheap");
+}
+@end

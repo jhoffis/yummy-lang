@@ -114,7 +114,7 @@ pub const Filter = struct {
 pub fn run(cmd: []const u8, generated_path: []const u8, main_path: []const u8) !bool {
     const text = u.readFileOrNull(generated_path) orelse return u.runInteractive(cmd);
     var filter: Filter = .{ .needle = u.fmt("{s}:", .{generated_path}), .map = lineMap(text), .main_path = main_path };
-    var child = try std.process.spawn(u.io, .{ .argv = &.{ "sh", "-c", cmd }, .stderr = .pipe });
+    var child = try std.process.spawn(u.io, .{ .argv = &.{ try u.shell(), "-c", cmd }, .stderr = .pipe });
     const errs = child.stderr.?;
     const sink = std.Io.File.stderr();
     var pending: u.Str = .empty;

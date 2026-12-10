@@ -4,7 +4,7 @@ bool test_print(str text) {
         text = "asdf";
     }
     | print text
-    true;
+    <- true;
 }
 
 open_window {

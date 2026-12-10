@@ -3,10 +3,10 @@ MAX_AREA :: 1000;
 int clamp(int x, int lo, int hi) {
     law clamp(x, lo, hi) >= lo and clamp(x, lo, hi) <= hi given lo <= hi;
     if x < lo {
-        lo;
+        <- lo;
     }
     if x > hi {
-        hi;
+        <- hi;
     }
-    x;
+    <- x;
 }

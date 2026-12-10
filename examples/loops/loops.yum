@@ -22,29 +22,29 @@ fizzbuzz(int limit) {
         prime := true;
         for d in 2..candidate {
             if d * d > candidate {
-                break;
+                X
             }
             if candidate % d == 0 {
                 prime = false;
-                break;
+                X
             }
         }
         if prime {
             append(found, candidate);
         }
     }
-    found;
+    <- found;
 }
 
 int sum_odd([int] nums) {
     total := 0;
     for n in nums {
         if n % 2 == 0 {
-            continue;
+            U
         }
         total += n;
     }
-    total;
+    <- total;
 }
 
 int countdown(int from) {
@@ -54,17 +54,17 @@ int countdown(int from) {
         k -= 3;
         ticks++;
         if k < 0 {
-            break;
+            X
         }
     }
-    ticks;
+    <- ticks;
 }
 
 /* u8 is a specific integer type. `bits` is an `int`, any integer:
    the mask made from it adapts to the u8 it meets. */
 u8 low_bits(u8 value, int bits) {
     mask := (1 << bits) - 1;
-    value & mask;
+    <- value & mask;
 }
 
 main {

@@ -13,28 +13,28 @@ int lookups = 0;
     lookups += 1;
     for i in 0..len(xs) {
         if xs[i] == want {
-            i;
+            <- i;
         }
     }
-    null;
+    <- null;
 }
 
 // A function can both fail and have nothing to give: `!?T`.
 !?str first_line(str path) {
     if !file_exists(path) {
-        null;
+        <- null;
     }
     lines := split(read_file(path), "\n");
-    lines[0];
+    <- lines[0];
 }
 
 str describe([int] xs, int want) {
     if at := index_of(xs, want) {
-        "found at " + str(at);
+        <- "found at " + str(at);
     } else if other := index_of(xs, want + 1) {
-        "the next one is at " + str(other);
+        <- "the next one is at " + str(other);
     } else {
-        "nothing";
+        <- "nothing";
     }
 }
 

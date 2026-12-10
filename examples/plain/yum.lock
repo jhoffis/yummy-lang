@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "source": "plain.yum",
+  "target": "zig",
+  "prelude_hash": "3779de35844522cd",
+  "fns": [
+    {
+      "name": "beep",
+      "hash": "418bf69ccc889335",
+      "gen_hash": "af102e41c8e08150",
+      "canon": "beep(int times) {1\nfor times {2\nprint(\"beep\")\n}2\n}1\n",
+      "gen_canon": "beep(int times) {1\nfor times {2\nprint(\"beep\")\n}2\n}1\n",
+      "gen_ctx": "69286425516c9d40"
+    },
+    {
+      "name": "play",
+      "hash": "c45a59ec8a7cdf73",
+      "gen_hash": "a4af356ea2ecc434",
+      "canon": "play(int steps, str who) {1\ntrail := [0]\ndone := false\n| add $steps to $score\n| append $steps to $trail\n| print $who, $score and \"points\"\nif | $score is at least 10 and $trail is not empty {2\n| call $beep with 2\n}2\nwhile | not $done {2\n| increase $score by 5\nif | $score is above 20 {3\n| set $done to true\n}3\n}2\n| print \"steps taken:\", $trail.len\n}1\n",
+      "gen_canon": "play(int steps, str who) {1\ntrail := [0]\ndone := false\n| add $steps to $score\n| append $steps to $trail\n| print $who, $score and \"points\"\nif | $score is at least 10 and $trail is not empty {2\n| call $beep with 2\n}2\nwhile | not $done {2\n| increase $score by 5\nif | $score is above 20 {3\n| set $done to true\n}3\n}2\n| print \"steps taken:\", $trail.len\n}1\n",
+      "gen_ctx": "69286425516c9d40"
+    },
+    {
+      "name": "main",
+      "hash": "5a7cdb54c1c566f4",
+      "gen_hash": "bddb6e179f54fe4c",
+      "canon": "main() {1\nplay(4, \"Ada\")\nplay(12, \"Linus\")\n}1\n",
+      "gen_canon": "main() {1\nplay(4, \"Ada\")\nplay(12, \"Linus\")\n}1\n",
+      "gen_ctx": "e9d797feb31c827c"
+    }
+  ]
+}

@@ -14,10 +14,10 @@ struct Car {
 str describe(Light l) {
     match l {                          // E023: `green` isn't handled
         red {
-            "stop";
+            <- "stop";
         }
         yellow {
-            "careful";
+            <- "careful";
         }
     }
 }
@@ -25,11 +25,11 @@ str describe(Light l) {
 Car faster(Car c, int amount) {
     out := c;
     out.speed += amount;                // E014: int and float don't mix; use float(amount)
-    out;
+    <- out;
 }
 
 u32 total(u8 small, u32 big) {
-    small + big;                        // E014: two specific integer types don't mix
+    <- small + big;                        // E014: two specific integer types don't mix
 }
 
 scale(factor) {                        // E033: which type is `factor`? the calls disagree

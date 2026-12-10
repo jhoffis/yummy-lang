@@ -1,0 +1,37 @@
+// Prose that is plain enough for yumc to compile itself. Every value is a
+// `$name`, a number or a quoted text, and every other word belongs to one
+// sentence yumc knows ("add ... to ...", "... is at least ..."), so nothing
+// is left to guess: no AI call, no cost, the same code on every build.
+// Change a line to something yumc can't be sure about (`| print hello`,
+// `| print $who in red`) and that line alone becomes a hole for the AI.
+
+int score | points so far
+
+beep(int times) {
+    for times {
+        print("beep");
+    }
+}
+
+play(int steps, str who) {
+    trail := [0];
+    done := false;
+    | add $steps to $score
+    | append $steps to $trail
+    | print $who, $score and "points"
+    if | $score is at least 10 and $trail is not empty {
+        | call $beep with 2
+    }
+    while | not $done {
+        | increase $score by 5
+        if | $score is above 20 {
+            | set $done to true
+        }
+    }
+    | print "steps taken:", $trail.len
+}
+
+main {
+    play(4, "Ada");
+    play(12, "Linus");
+}
