@@ -5,11 +5,11 @@ if exists("b:current_syntax")
 endif
 
 syn keyword yumKeyword if else unless while for in match return break continue import extern law given explicit main
-syn keyword yumKeyword and or not orelse
+syn keyword yumKeyword and or not orelse xor
 syn keyword yumStructure struct enum union type
 syn keyword yumType int float bool str void never i8 i16 i32 i64 u8 u16 u32 u64
 syn keyword yumConstant true false null
-syn keyword yumBuiltin print assert len min max abs append insert remove pop clear reverse sort
+syn keyword yumBuiltin print assert len min max abs sqrt sin cos tan ln exp floor ceil round rand factorial pi tau append insert remove pop clear reverse sort
 syn match yumBuiltin "\<contains\>"
 syn keyword yumBuiltin starts_with ends_with find slice split join trim upper lower replace repeat to_int to_float
 syn keyword yumBuiltin read_file write_file append_file delete_file file_exists list_folder make_folder delete_folder open_file open_folder

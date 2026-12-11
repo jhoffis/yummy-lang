@@ -3,8 +3,8 @@
 // `shapes.area`, `shapes.Shape`. `import: PATH` (a silent import) brings a file
 // in without a name; its functions, types and constants are then used as they are.
 
-import shapes: lib/shapes.yum   // the path is the rest of the line, relative to this file
-import: mathx.yum
+import shapes lib/shapes.yum   // the path is the rest of the line, relative to this file
+import mathx.yum
 
 main {
     [shapes.Shape] all = [shapes.Shape.rect(shapes.Rect{ w: 3, h: 4 }), shapes.Shape.circle(2.0), shapes.Shape.rect(shapes.Rect{ w: 50, h: 50 })];

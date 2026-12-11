@@ -11,6 +11,7 @@ const spell = @import("spell.zig");
 const reach = @import("reach.zig");
 const logic = @import("logic.zig");
 const refs = @import("refs.zig");
+const parser = @import("parser.zig");
 const Config = @import("config.zig").Config;
 
 /// A parameter or local visible at the current point.
@@ -782,6 +783,12 @@ fn isNumeric(t: []const u8) bool {
     return ast.isInt(t) or u.eql(baseType(t), "float");
 }
 
+/// An integer and a float: they may be compared (`xp >= 4*level^1.5`), the
+/// integer as a float. Nothing else mixes them.
+fn intAndFloat(a: []const u8, b: []const u8) bool {
+    return (ast.isInt(a) and u.eql(baseType(b), "float")) or (ast.isInt(b) and u.eql(baseType(a), "float"));
+}
+
 fn isBool(t: []const u8) bool {
     return u.eql(baseType(t), "bool");
 }
@@ -796,6 +803,7 @@ const builtin_types = [_][]const u8{ "int", "float", "bool", "str", "void", "nev
 /// E020: is `t` a type that exists? Reports and returns false if not.
 fn checkType(c: *Checker, t: []const u8, line: u32, col: u32) bool {
     var b = baseType(t);
+    if (ast.pointee(b)) |p| return checkType(c, p, line, col);
     if (optPayload(b)) |p| return checkType(c, p, line, col);
     if (listElem(b)) |e| b = e;
     if (b.len > 0 and (b[0] == '!' or b[0] == '[' or b[0] == '?')) return checkType(c, b, line, col);
@@ -829,7 +837,7 @@ fn numberMeet(c: *Checker, op: []const u8, l: ast.Expr, lt: []const u8, r: ast.E
 
 /// Builtin functions, when no user function has the same name.
 fn builtinCall(c: *Checker, call: ast.Call) ?[]const u8 {
-    const names = [_][]const u8{ "float", "int", "len", "print", "append", "min", "max", "abs", "assert", "str", "free", "destroy" } ++ ast.sized_ints;
+    const names = [_][]const u8{ "float", "int", "len", "print", "append", "min", "max", "abs", "assert", "str", "free", "destroy", "rand", "factorial" } ++ ast.sized_ints ++ ast.math_fns;
     var is_builtin = false;
     for (names) |n| if (u.eql(call.name, n)) {
         is_builtin = true;
@@ -901,7 +909,7 @@ fn builtinCall(c: *Checker, call: ast.Call) ?[]const u8 {
             const t = exprType(c, a, call.line, call.col) orelse continue;
             const printable = u.eql(baseType(t), "str") or isNumeric(t) or isBool(t) or
                 (if (userType(c, t)) |td| td.kind == .@"enum" else false);
-            if (!printable) c.d.err("E014", call.line, call.col, u.fmt("`print` shows str, numbers, bool and enum values, but `{s}` is `{s}`; print its fields", .{ a.text, t }));
+            if (!printable) c.d.err("E014", call.line, call.col, u.fmt("`print` shows str, numbers, bool and enum values, but `{s}` is `{s}`; {s}", .{ a.text, t, if (ast.pointee(t) != null) u.fmt("print what it points at, `*{s}`", .{a.text}) else "print its fields" }));
         }
         return "void";
     }
@@ -921,7 +929,56 @@ fn builtinCall(c: *Checker, call: ast.Call) ?[]const u8 {
         }
         return numberMeet(c, name, call.args[0], at orelse return null, call.args[1], bt orelse return null, call.line, call.col);
     }
-    const result: []const u8 = if (u.eql(name, "float")) "float" else if (u.eql(name, "len")) "int" else if (u.eql(name, "assert")) "void" else name;
+    if (u.eql(name, "factorial")) {
+        // `n!`: an integer in, the same integer type out
+        if (call.args.len != 1) {
+            c.d.err("E003", call.line, call.col, u.fmt("`factorial` takes 1 argument but got {d}", .{call.args.len}));
+            for (call.args) |a| _ = exprType(c, a, call.line, call.col);
+            return "int";
+        }
+        const t = exprType(c, call.args[0], call.line, call.col) orelse return "int";
+        if (!ast.isInt(t)) {
+            c.d.err("E014", call.line, call.col, u.fmt("a factorial needs an integer, but `{s}` is `{s}`", .{ call.args[0].text, t }));
+            return "int";
+        }
+        return baseType(t);
+    }
+    if (u.eql(name, "rand")) {
+        // rand(): a float in [0, 1); rand(n): 0 to n-1; rand(a, b): a to b (a float below b)
+        if (call.args.len > 2) {
+            c.d.err("E003", call.line, call.col, u.fmt("`rand` takes 0, 1 or 2 arguments (`rand()`, `rand(n)`, `rand(a, b)`) but got {d}", .{call.args.len}));
+            for (call.args) |a| _ = exprType(c, a, call.line, call.col);
+            return "int";
+        }
+        if (call.args.len == 0) return "float";
+        var out: ?[]const u8 = null;
+        for (call.args) |a| {
+            const t = exprType(c, a, call.line, call.col) orelse continue;
+            if (!isNumeric(t)) {
+                c.d.err("E014", call.line, call.col, u.fmt("`rand` needs numbers, but `{s}` is `{s}`", .{ a.text, t }));
+                continue;
+            }
+            if (u.eql(baseType(t), "float")) {
+                out = "float";
+            } else if (out == null) out = baseType(t);
+        }
+        return out orelse "int";
+    }
+    if (ast.isMathFn(name)) {
+        // sqrt(x), sin(x), ...: a number in, a float out; floor, ceil and round give an int
+        const out: []const u8 = if (u.eql(name, "floor") or u.eql(name, "ceil") or u.eql(name, "round")) "int" else "float";
+        if (call.args.len != 1) {
+            c.d.err("E003", call.line, call.col, u.fmt("`{s}` takes 1 argument but got {d}", .{ name, call.args.len }));
+            for (call.args) |a| _ = exprType(c, a, call.line, call.col);
+            return out;
+        }
+        if (exprType(c, call.args[0], call.line, call.col)) |t| if (!isNumeric(t)) {
+            c.d.err("E014", call.line, call.col, u.fmt("`{s}` needs a number, but `{s}` is `{s}`", .{ name, call.args[0].text, t }));
+        };
+        return out;
+    }
+    const result: []const u8 = if (u.eql(name, "float"))
+ "float" else if (u.eql(name, "len")) "int" else if (u.eql(name, "assert")) "void" else name;
     if (call.args.len != 1) {
         c.d.err("E003", call.line, call.col, u.fmt("`{s}` takes 1 argument but got {d}", .{ name, call.args.len }));
         for (call.args) |a| _ = exprType(c, a, call.line, call.col);
@@ -1045,9 +1102,11 @@ fn fileBuiltinCall(c: *Checker, call: ast.Call, fb: ast.FileBuiltin) []const u8 
 /// (`node.value`, `node.kids`) rather than the variable at its root? An
 /// object can be changed through any name for it, a parameter or a constant too.
 fn throughObject(c: *Checker, e: ast.Expr) bool {
+    // `*p = 3` changes what `p` points at
+    if (ast.isDeref(e)) return true;
     if (e.kind != .field and e.kind != .index) return false;
     const base = e.lhs.?.*;
-    if (peekType(c, base)) |t| if (ast.isClass(baseType(t))) return true;
+    if (peekType(c, base)) |t| if (ast.isClass(baseType(t)) or ast.pointee(t) != null) return true;
     return throughObject(c, base);
 }
 
@@ -1108,6 +1167,7 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
             }
             if (ast.findConst(c.file, e.text)) |k| return k.ty;
             if (!c.use(e.text)) {
+                if (ast.isMathConst(e.text)) return "float";
                 c.d.err("E010", line, col, u.fmt("unknown name `{s}`: not a parameter, local, global or constant", .{e.text}));
                 return null;
             }
@@ -1131,7 +1191,9 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                 return td.name;
             };
             // a call that can fail is passed on with `try`, so its fields are those of the plain value
-            const bt = baseType(exprType(c, base, line, col) orelse return null);
+            const whole = baseType(exprType(c, base, line, col) orelse return null);
+            // `p.hp` on a pointer `p` is the field of what it points at
+            const bt = ast.pointee(whole) orelse whole;
             // `xs.len`, `name.len`: the length, the same as `len(xs)`
             if (u.eql(e.op, "len") and (u.eql(bt, "str") or (bt.len > 0 and bt[0] == '['))) return "int";
             if (optPayload(bt)) |p| if (ast.isClass(p)) {
@@ -1209,6 +1271,7 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                 };
                 // a field left out starts at its zero value; only an object has none
                 if (!given and ast.isClass(baseType(f.ty.?))) c.d.err("E021", line, col, u.fmt("`{s}{{ ... }}` needs `{s}`: an object has no zero value (or make the field `?{s} {s}`)", .{ td.name, f.name, f.ty.?, f.name }));
+                if (!given and ast.pointee(f.ty.?) != null) c.d.err("E021", line, col, u.fmt("`{s}{{ ... }}` needs `{s}`: a pointer has no zero value", .{ td.name, f.name }));
             }
             return td.name;
         },
@@ -1260,7 +1323,14 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
         },
         .unary => {
             const operand = e.lhs.?.*;
+            if (u.eql(e.op, "&")) return addressType(c, operand, line, col);
             const t = exprType(c, operand, line, col) orelse return if (u.eql(e.op, "not")) "bool" else null;
+            if (u.eql(e.op, "*")) {
+                return ast.pointee(t) orelse {
+                    c.d.err("E014", line, col, u.fmt("`*` reads what a pointer points at, but `{s}` is `{s}`, not a pointer", .{ operand.text, t }));
+                    return null;
+                };
+            }
             if (u.eql(e.op, "not")) {
                 if (!isBool(t)) c.d.err("E014", line, col, u.fmt("`not` needs a `bool`, but `{s}` is `{s}`", .{ operand.text, t }));
                 return "bool";
@@ -1295,6 +1365,22 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                 }
                 return "str";
             }
+            if (u.eql(op, "^")) {
+                // `x^2`: a power. Two integers give an integer; a float on either side gives a float
+                for ([_]?[]const u8{ lt, rt }, [_]ast.Expr{ l, r }) |t, side| {
+                    if (t) |tt| if (!isNumeric(tt)) {
+                        c.d.err("E014", line, col, u.fmt("`^` raises a number to a power, but `{s}` is `{s}`", .{ side.text, tt }));
+                        return null;
+                    };
+                }
+                const a = lt orelse return null;
+                const b = rt orelse return null;
+                if (u.eql(baseType(a), "float") or u.eql(baseType(b), "float")) return "float";
+                if (isIntLiteral(r) and (r.kind == .unary or (r.text.len > 0 and r.text[0] == '-'))) {
+                    c.d.err("E014", line, col, u.fmt("`{s}` is a fraction, and two integers give an integer: write `float({s})^{s}`", .{ e.text, l.text, r.text }));
+                }
+                return baseType(a);
+            }
             if (isOneOf(op, &.{ "+", "-", "*", "/", "%" })) {
                 for ([_]?[]const u8{ lt, rt }, [_]ast.Expr{ l, r }) |t, side| {
                     if (t) |tt| if (!isNumeric(tt)) {
@@ -1304,7 +1390,7 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                 }
                 return numberMeet(c, op, l, lt orelse return null, r, rt orelse return null, line, col);
             }
-            if (isOneOf(op, &.{ "&", "^", "<<", ">>" })) {
+            if (isOneOf(op, &.{ "&", "xor", "<<", ">>" })) {
                 for ([_]?[]const u8{ lt, rt }, [_]ast.Expr{ l, r }) |t, side| {
                     if (t) |tt| if (!ast.isInt(tt)) {
                         c.d.err("E014", line, col, u.fmt("`{s}` works on integers, but `{s}` is `{s}`", .{ op, side.text, tt }));
@@ -1324,7 +1410,7 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                     return "bool";
                 }
                 if (lt != null and rt != null) {
-                    const ok = fits(lt.?, rt.?, r) or fits(rt.?, lt.?, l);
+                    const ok = fits(lt.?, rt.?, r) or fits(rt.?, lt.?, l) or intAndFloat(lt.?, rt.?);
                     if (!ok) {
                         c.d.err("E014", line, col, u.fmt("can't compare `{s}` (`{s}`) with `{s}` (`{s}`){s}", .{ l.text, lt.?, r.text, rt.?, if (isNumeric(lt.?) and isNumeric(rt.?)) "; convert one side" else "" }));
                     } else if (userType(c, lt.?)) |td| if (td.kind != .@"enum" and td.kind != .class) {
@@ -1338,7 +1424,7 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                 for ([_]?[]const u8{ lt, rt }, [_]ast.Expr{ l, r }) |t, side| {
                     if (t) |tt| if (!isNumeric(tt)) c.d.err("E014", line, col, u.fmt("`{s}` compares numbers, but `{s}` is `{s}`", .{ op, side.text, tt }));
                 }
-                if (lt != null and rt != null and isNumeric(lt.?) and isNumeric(rt.?) and !fits(lt.?, rt.?, r) and !fits(rt.?, lt.?, l)) {
+                if (lt != null and rt != null and isNumeric(lt.?) and isNumeric(rt.?) and !fits(lt.?, rt.?, r) and !fits(rt.?, lt.?, l) and !intAndFloat(lt.?, rt.?)) {
                     c.d.err("E014", line, col, u.fmt("`{s}` compares `{s}` with `{s}`; convert one side, as in `{s}({s})`", .{ op, baseType(lt.?), baseType(rt.?), baseType(lt.?), r.text }));
                 }
                 return "bool";
@@ -1350,6 +1436,26 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
             return "bool";
         },
     }
+}
+
+/// `&x`, `&hero.hp`, `&xs[i]`: a pointer to a variable, a field or an item.
+/// Through it the value can be changed, so the variable must be one that may
+/// change (not a constant, a `::` local or a loop variable).
+fn addressType(c: *Checker, operand: ast.Expr, line: u32, col: u32) ?[]const u8 {
+    var r = operand;
+    while (r.kind == .field or r.kind == .index or ast.isDeref(r)) r = r.lhs.?.*;
+    if (r.kind != .ident) {
+        _ = exprType(c, operand, line, col);
+        c.d.err("E014", line, col, u.fmt("`&` takes the address of a variable, a field or a list item, but `{s}` is a value", .{operand.text}));
+        return null;
+    }
+    const t = exprType(c, operand, line, col) orelse return null;
+    if (ast.findConst(c.file, r.text) != null) {
+        c.d.err("E024", line, col, u.fmt("can't take the address of `{s}`: `{s}` is a constant", .{ operand.text, r.text }));
+    } else if (c.lookup(r.text)) |loc| {
+        if (!loc.mutable and !throughObject(c, operand)) c.d.err("E024", line, col, u.fmt("can't take the address of `{s}`: `{s}` is {s}, and a pointer could change it", .{ operand.text, r.text, whyFixed(loc.*) }));
+    }
+    return u.fmt("*{s}", .{baseType(t)});
 }
 
 fn checkCall(c: *Checker, call: ast.Call) void {
@@ -1404,6 +1510,9 @@ fn checkBind(c: *Checker, b: ast.Bind) void {
         // `Type name;` starts at the zero value; an object has none
         const t = b.ty.?;
         if (!checkType(c, t, b.line, b.col)) return;
+        if (ast.pointee(t) != null) {
+            c.d.err("E052", b.line, b.col, u.fmt("a pointer has no zero value: give `{s}` one (`{s} {s} = &x;`)", .{ b.name, t, b.name }));
+        }
         if (ast.isClass(baseType(t))) {
             c.d.err("E052", b.line, b.col, u.fmt("an object has no zero value: give `{s}` one (`{s} {s} = {s}{{ ... }};`), or declare it `?{s} {s};` (it starts as `null`)", .{ b.name, t, b.name, t, t, b.name }));
         }
@@ -1602,7 +1711,7 @@ fn checkReturn(c: *Checker, r: ast.Ret) void {
 fn isConstant(c: *Checker, e: ast.Expr) bool {
     return switch (e.kind) {
         .string, .int, .float, .boolean, .null_lit => true,
-        .ident => ast.findConst(c.file, e.text) != null,
+        .ident => ast.findConst(c.file, e.text) != null or (ast.isMathConst(e.text) and c.lookup(e.text) == null and c.file.findLet(e.text) == null),
         .field => e.lhs.?.kind == .ident and ast.findType(c.file, e.lhs.?.text) != null,
         .struct_lit => blk: {
             // an object is made at run time
@@ -1613,7 +1722,7 @@ fn isConstant(c: *Checker, e: ast.Expr) bool {
         // a list with items is built at run time
         .list => e.items.len == 0,
         .index => false,
-        .unary => isConstant(c, e.lhs.?.*),
+        .unary => !ast.isAddress(e) and !ast.isDeref(e) and isConstant(c, e.lhs.?.*),
         .binary => isConstant(c, e.lhs.?.*) and isConstant(c, e.rhs.?.*),
         .call => false,
     };
@@ -1877,7 +1986,65 @@ fn checkRefs(c: *Checker, text: []const u8, line: u32, col: u32) void {
             c.d.err("E042", line, at + @as(u32, @intCast(off)), u.fmt("`${s}`: {s}", .{ r.written(text), w.msg }));
         }
     }
+    for (refs.scanCode(text)) |code| checkCode(c, text, code, line, col);
     checkBareNames(c, text, line, col);
+}
+
+/// `$( code )` in prose (SPEC.md 5.1e): Yum code the program runs there as
+/// written. It is checked like any code, except that it may use names the
+/// prose itself brings in (`| spawn a spider, then $(spider.attack(&me))`):
+/// those are left to the AI, and only a near miss of a real name is flagged
+/// (W124).
+fn checkCode(c: *Checker, text: []const u8, code: refs.Code, line: u32, col: u32) void {
+    const at = col + @as(u32, @intCast(code.start));
+    if (!code.closed) {
+        c.d.err("E001", line, at, "missing `)` to close `$(`");
+        return;
+    }
+    const src = code.code(text);
+    if (src.len == 0) {
+        c.d.err("E001", line, at, "`$( )` is empty: put Yum code in it, as in `$(attack(&hero))`");
+        return;
+    }
+    const e = parser.parseCode(src, line, col + @as(u32, @intCast(code.codeStart(text))), c.d) orelse return;
+    var roots: std.ArrayList([]const u8) = .empty;
+    codeRoots(e, &roots);
+    var unknown = false;
+    for (roots.items) |name| {
+        if (c.lookup(name) != null or c.letIndex(name) != null or ast.findConst(c.file, name) != null or ast.findType(c.file, name) != null) continue;
+        unknown = true;
+        // `spider` next to the type `Spider` is a spider, not a typo
+        if (refs.closest(name, visibleNames(c))) |m| if (!std.ascii.eqlIgnoreCase(m, name)) {
+            c.d.warn("W124", line, at, u.fmt("`$({s})` uses `{s}`, which isn't declared here; did you mean `{s}`? (A name the prose brings in is fine.)", .{ src, name, m }));
+        };
+    }
+    if (!unknown) {
+        _ = exprType(c, e, line, at);
+        return;
+    }
+    // what is known still counts as used
+    for (roots.items) |name| _ = c.use(name);
+}
+
+/// The variables at the roots of the paths in `e`: `spider` and `me` in
+/// `spider.weapon.hit(&me.hp)`. Function and type names are not included.
+fn codeRoots(e: ast.Expr, out: *std.ArrayList([]const u8)) void {
+    switch (e.kind) {
+        .ident => if (!containsName(out.items, e.text)) u.append([]const u8, out, e.text),
+        .field, .unary => codeRoots(e.lhs.?.*, out),
+        .index, .binary => {
+            codeRoots(e.lhs.?.*, out);
+            codeRoots(e.rhs.?.*, out);
+        },
+        .call => {
+            const cl = e.call.?.*;
+            if (cl.recv) |r| codeRoots(r.*, out);
+            for (cl.args) |a| codeRoots(a, out);
+        },
+        .struct_lit => for (e.fields) |f| codeRoots(f.value, out),
+        .list => for (e.items) |it| codeRoots(it, out),
+        else => {},
+    }
 }
 
 /// W117: prose that names a variable or function without `$`. Only names with

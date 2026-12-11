@@ -8,8 +8,8 @@
 
 // silent import and named import. If two silent imports's public variables/constants clash then we get a compiler error. 
 // Same about that named variables cannot share names in the import.
-import: xyz.yum
-import abc: my lib/abc.yum
+import xyz.yum
+import abc my lib/abc.yum
 
 main {
     five := abc.first_letters(5);

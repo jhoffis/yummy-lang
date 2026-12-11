@@ -79,7 +79,7 @@ main {
     print("sum of odd primes below 30:", sum_odd(ps));
     print("nums[0] after scaling:", nums[0]);
     print("countdown from 10 takes", countdown(10), "ticks");
-    print("low 4 bits of 181:", low_bits(181, 4), "\t6 ^ 3 =", 6 ^ 3, "\t1 << 10 =", 1 << 10);
+    print("low 4 bits of 181:", low_bits(181, 4), "\t6 xor 3 =", 6 xor 3, "\t1 << 10 =", 1 << 10);
     print("min, max, abs:", min(3, 8), max(3, 8), abs(3 - 8));
     assert(len(nums) == 6 && !(nums[0] < 0 || nums[0] > 100));
 }

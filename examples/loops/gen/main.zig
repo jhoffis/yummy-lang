@@ -120,7 +120,7 @@ pub fn main() void {
     std.debug.print("{s} {d}\n", .{ "sum of odd primes below 30:", sum_odd(ps) }); // L79
     std.debug.print("{s} {d}\n", .{ "nums[0] after scaling:", nums.items[@intCast(0)] }); // L80
     std.debug.print("{s} {d} {s}\n", .{ "countdown from 10 takes", countdown(10), "ticks" }); // L81
-    std.debug.print("{s} {d} {s} {d} {s} {d}\n", .{ "low 4 bits of 181:", low_bits(181, 4), "\t6 ^ 3 =", (6 ^ 3), "\t1 << 10 =", std.math.shl(i64, 1, 10) }); // L82
+    std.debug.print("{s} {d} {s} {d} {s} {d}\n", .{ "low 4 bits of 181:", low_bits(181, 4), "\t6 xor 3 =", (6 ^ 3), "\t1 << 10 =", std.math.shl(i64, 1, 10) }); // L82
     std.debug.print("{s} {d} {d} {d}\n", .{ "min, max, abs:", @as(i64, @min(3, 8)), @as(i64, @max(3, 8)), @as(i64, @intCast(@abs(@as(i64, (3 - 8))))) }); // L83
     if (!(((@as(i64, @intCast(nums.items.len)) == 6) and !(((nums.items[@intCast(0)] < 0) or (nums.items[@intCast(0)] > 100)))))) @panic("assert failed on line 84: len(nums) == 6 && !(nums[0] < 0 || nums[0] > 100)"); // L84
 }

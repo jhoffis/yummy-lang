@@ -104,11 +104,11 @@ fill      = "@" ( TEXT | "(" TEXT-over-lines ")" ) ;   (* Yum code written by th
 
 fn        = [ type ] IDENT [ "(" [ param { "," param } ] ")" ] block ;
 param     = [ type ] IDENT [ "::" [ expr ] | ":=" expr ] ;   (* no type: from the default, or the calls; 4.1 *)
-type      = [ "!" ] ( "str" | "int" | "i8" | "i16" | "i32" | "i64"
+type      = [ "!" ] [ "*" ] ( "str" | "int" | "i8" | "i16" | "i32" | "i64"
                     | "u8" | "u16" | "u32" | "u64" | "float" | "bool"
-                    | "void" | "never" | "?" | "[" type "]" | IDENT ) ;
+                    | "void" | "never" | "?" | "[" type "]" | IDENT ) ;   (* `*T`: a pointer, also written `T *name` (4.3c) *)
 
-import    = "import" [ IDENT ] ":" PATH ;  (* `import abc: abc.yum`, `import: lib/abc.yum`; PATH is the rest of the line, ending in .yum *)
+import    = "import" [ IDENT ] PATH ;  (* `import cave cave.yum`, `import lib/abc.yum`; PATH is the rest of the line, ending in .yum (4.5) *)
 global    = type IDENT [ "=" [ expr ] ] [ "|" TEXT ] ;
 const     = [ type ] IDENT "::" expr ;
 struct    = "struct" IDENT "{" { type IDENT [ "=" expr ] [ "|" TEXT ] } "}" ;
@@ -125,6 +125,7 @@ stmt      = intent | if | while | for | "X" | "U" | match | explicit
 defer     = "defer" ( stmt | block | "|" TEXT ) ;       (* 5.3d *)
 free      = ( "free" | "destroy" ) expr ;             (* 4.3b; the same as `free(expr)` *)
 
+(* in any prose TEXT, `$( expr )` is Yum code that runs there as written (5.1e) *)
 intent    = "|" TEXT [ "{" { stmt } "}" ] | "|" "(" TEXT-over-lines ")" [ "{" { stmt } "}" ]
           | "|" "{" { prose } "}" ;
 prose     = attr | explicit | TEXT [ "{" { prose } "}" ] | "(" TEXT-over-lines ")" ;
@@ -133,14 +134,16 @@ return    = "<-" | "<-" expr ";" ;             (* `<-` alone returns nothing; `X
 bind      = IDENT ":=" expr | [ type ] IDENT ( "=" | "::" ) expr | type IDENT | "_" "=" expr ;
 assign    = path ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr ;
 step      = path ( "++" | "--" ) ;
-path      = IDENT { "." IDENT | "[" expr "]" } ;
+path      = [ "*" ] IDENT { "." IDENT | "[" expr "]" } ;   (* `*p = v` assigns where p points (4.3c) *)
 match     = "match" expr "{" { case } "}" ;
 case      = ( IDENT [ "(" IDENT ")" ] | "else" ) block ;
 call      = IDENT "(" [ expr { "," expr } ] ")" ;
 attr      = "~" IDENT [ ":" ] TEXT ;
 law       = "law" ( expr [ "given" expr ] | "|" TEXT ) ;
 
-if        = "if" cond block { "else" "if" cond block } [ "else" block ] [ "unless" cond ] ;
+if        = "if" cond block { "else" "if" cond block } [ "else" block ] [ "unless" cond ]
+          | "if" cond jump [ "else" ( jump | if | block ) ] [ "unless" cond ] ;   (* one line (5.3b) *)
+jump      = "X" | "U" | "<-" [ expr ] [ ";" ] ;
 cond      = expr | "|" TEXT ;
 while     = "while" cond block ;
 for       = "for" ( expr | IDENT "in" ( expr | expr ".." expr ) ) block ;
@@ -149,13 +152,15 @@ expr      = implies ;
 implies   = or { "=>" or } ;
 or        = and { ( "or" | "||" ) and } ;
 and       = cmp { ( "and" | "&&" ) cmp } ;
-cmp       = bxor [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) bxor ] ;
-bxor      = band { "^" band } ;
+cmp       = bxor [ ( "==" | "!=" ) bxor | ( "<" | "<=" ) bxor { ( "<" | "<=" ) bxor } | ( ">" | ">=" ) bxor { ( ">" | ">=" ) bxor } ] ;   (* `0 <= x < 10` (5.3c) *)
+bxor      = band { "xor" band } ;
 band      = shift { "&" shift } ;
 shift     = sum { ( "<<" | ">>" ) sum } ;
 sum       = term { ( "+" | "-" ) term } ;
 term      = unary { ( "*" | "/" | "%" ) unary } ;
-unary     = ( "not" | "!" | "-" ) unary | primary ;
+unary     = ( "not" | "!" | "-" | "&" | "*" | "√" ) unary | power ;   (* `&x` a pointer to x, `*p` what p points at, `√x` sqrt(x) *)
+power     = primary { "!" } [ "^" unary | SUPERSCRIPT ] ;   (* `x^2`, `x²`, `2^-1`, `n!`; `a^b^c` is `a^(b^c)`, `-x^2` is `-(x^2)` *)
+(* math spellings: `≤` `≥` `≠` are `<=` `>=` `!=`, `×` `·` are `*`, `÷` is `/`, `π` `τ` are `pi` `tau` *)
 primary   = atom { "." IDENT [ "(" expr ")" ] | "[" expr "]" } ;
 atom      = STRING | INT | FLOAT | "true" | "false" | IDENT | call
           | IDENT "{" [ IDENT ":" expr { "," IDENT ":" expr } [ "," ] ] "}"   (* struct literal *)
@@ -175,7 +180,8 @@ not open a block, ends with `;` (it may span several lines; see section 2).
 
 The old keywords are errors with a hint: `fn name(a: T) -> R {` is now
 `R name(T a) {`, `let x: T = v` is `T x = v`, `const X: T = v` is `T X :: v`,
-`var x = v` is `x := v`, and `< v` is just `v`.
+`var x = v` is `x := v`, `< v` is just `v`, `import abc: abc.yum` is
+`import abc abc.yum`, and `import: abc.yum` is `import abc.yum`.
 
 ## 4. Items
 
@@ -515,22 +521,75 @@ c := Counter{ name: "clicks" };
 defer free c;                 // runs where this block ends
 ```
 
+### 4.3c Pointers
+
+```yum
+bump(int *n) {
+    *n += 1;                  // changes the caller's variable
+}
+
+heal(Hero *h, int by) {
+    h.hp += by;               // a field through a pointer: no `*` needed
+}
+
+main {
+    count := 3;
+    bump(&count);             // count is 4
+    int *p = &count;
+    *p = *p + 10;             // count is 14
+    me := Hero{ name: "Ayla", hp: 30 };
+    heal(&me, 5);
+    bump(&me.hp);             // a field, or a list item: `&xs[i]`
+}
+```
+
+- A **pointer type** is written `int *n` (or `int* n`, or `*int n`) and
+  shown as `*int`. It works for parameters, locals, fields and return types,
+  and `**int` is a pointer to a pointer.
+- **`&x`** is a pointer to a variable, a field (`&hero.hp`) or a list item
+  (`&xs[i]`). Anything else, like `&(a + 1)` or `&3`, is E014. The variable
+  must be one that may change: taking the address of a constant, a `::`
+  local or parameter, or a loop variable is E024. A local whose address is
+  taken counts as changed.
+- **`*p`** is what `p` points at, to read (`*p + 1`) or to change
+  (`*p = 3;`, `*p -= 2;`, `(*p)++`). `*` on something that isn't a pointer is
+  E014. Changing `*p` changes the pointed-at value, not `p`, so a `::`
+  parameter `int *p::` still lets the function change `*p`.
+- A field of a struct is reached through a pointer with a plain `.`:
+  `h.hp` where `h` is a `*Hero`.
+- A pointer has **no zero value** and no `null`: `int *p;` is E052, and a
+  struct field that is a pointer must be given when the struct is made
+  (E021). (`?` is for values that may be missing.)
+- Pointers can be compared with `==` (the same place), but not printed
+  (print `*p`), and not added to: there is no pointer arithmetic.
+- As in C, a pointer that outlives what it points at (a local of a function
+  that returned, a list item after the list grew) is a bug the compiler does
+  not catch. An object of a class (4.3b) already behaves like a reference;
+  a pointer to one, `*Node`, lets a function swap the object a variable holds.
+- On the zig target `*int` is `*i64`, `&x` is `&x` and `*p` is `p.*`; on the c
+  target they are `int64_t *`, `&x` and `(*p)`, and `h.hp` is `h->hp`.
+
 ### 4.5 Several files: `import` and `priv`
 
 ```yum
-import abc: abc.yum                  // a name, then a path relative to this file
-import shapes: lib/shapes.yum        // the path is the rest of the line
-import pics: my pictures/pics.yum    // spaces and all: no quotes
-import: util.yum                     // silent: util's names are used as they are
+import cave cave.yum                 // a name, then a path relative to this file
+import shapes lib/shapes.yum         // the path is the rest of the line
+import pics my pictures/pics.yum     // spaces and all
+import util.yum                      // silent: util's names are used as they are
+import "my lib/abc.yum"              // silent, with spaces: quoted
 ```
 
-- The path is everything after the `:`, relative to this file, with no quotes
-  even when it has spaces. It is the whole file name: `abc.yum`, not `abc`.
-- `import NAME: PATH` makes the other file usable **through the name**:
+- `import NAME PATH`: the path is everything after the name, relative to
+  this file, spaces included. It is the whole file name: `abc.yum`, not
+  `abc`. Quotes around it are allowed.
+- `import PATH` (one word, or a quoted path) is a silent import.
+- The old forms with a `:` (`import abc: abc.yum`, `import: abc.yum`) are
+  errors that say what to write instead.
+- `import NAME PATH` makes the other file usable **through the name**:
   `abc.triangle(5)`, `abc.LETTERS`, `[shapes.Point]`, `shapes.Point{x: 1, y: 2}`,
   `shapes.Loot.coins(3)`, and `$abc.triangle` in prose. A reader sees at the
   call where each thing comes from.
-- `import: PATH` is a silent import: the file's functions, types, constants
+- `import PATH` is a silent import: the file's functions, types, constants
   and globals are used as they are (`triangle(5)`). Handy for small helper
   files; a named import says more to the reader.
 - A function, type, constant or global from another file written without its
@@ -721,6 +780,35 @@ What the compiler does with it:
 
 A `$` reference is part of the prose text, so adding or removing one changes
 the hole and regenerates it, like any other prose edit.
+
+### 5.1e `$( )` code in prose
+
+```yum
+| spawn spiders until there are three
+| fight the closest spider $(spider.weapon.hit(&me.hp))
+| show $me and the spiders, and $(log_turn(turn)) when the round is over
+```
+
+`$( expr )` in prose is **Yum code that must run at that point, exactly as
+written**. The prose says what happens around it; the code says the one thing
+that may not be left to interpretation. It works wherever `$name` does.
+
+- The code is one expression, usually a call: what goes between `$(` and the
+  matching `)` (parentheses in it are counted, and those in its strings are
+  not). A `$(` without its `)` is E001.
+- **It is checked.** Its syntax is read like any expression. When every
+  variable in it is known at that line, it is type-checked as code is
+  (E010, E014, E002, ...). A variable it uses that isn't declared may be one
+  the prose brings in (`spider` above, made by the line before): yumc leaves
+  that to the AI, but a name that is a near miss of a real one is a warning
+  (W124: `$(sccore)` next to `score`). A name that only differs in case from a
+  type (`spider` and `Spider`) is not a near miss.
+- **The AI gets it word for word.** The prompt shows the code in backticks,
+  with a `ref:` line that says it must run there as written and translated as
+  it is, and a `ref:` line for each known variable it uses.
+- Names in it count as used (no W121), and a local it names may change, as
+  with `$name`.
+- `$$(` is a plain `$(`.
 
 ### 5.1d `@` fill: prose that becomes Yum code
 
@@ -953,6 +1041,48 @@ branches. A condition is either:
 - **`| prose`**, which the AI turns into a condition: `if | the player is
   dead {`. Backticked names in it are checked (E010).
 
+**One line, no braces**, when the body is a single jump: `X`, `U`, `<-`
+or `<- value;` ends the line.
+
+```yum
+while true {
+    if hp <= 0 X               // leave the loop
+    if busy U                  // next round
+    if done <-                 // return nothing
+}
+int first(int limit) {
+    if limit < 0 <- 0;         // return a value
+    ...
+}
+```
+
+It is the same as the jump inside braces; a `<-` in it needs a space before
+it. `else` and `unless` work as with braces, on the same line or on the
+lines below:
+
+```yum
+int sign(int n) {
+    if n > 0 <- 1; else if n < 0 <- -1; else <- 0;
+}
+while true {
+    if hp <= 0 X else U
+    if busy U
+    else if | the door is locked {
+        | knock
+    } else {
+        | walk in
+    }
+    if tired X unless | the boss is near
+}
+if hp > 0 {
+    | fight on
+} else <- ;
+```
+
+An `else` or `unless` line belongs to the one-line `if` just above it (after
+a block, it goes on the closing brace's line as before), and `} else X` ends
+a block `if` with a one-line `else`.
+
 `unless` after the last brace skips the **whole** `if` section when its
 condition is true. Each branch is its own scope: a local bound inside it is
 gone after the closing brace. `else` and `unless` go on the same line as the
@@ -966,13 +1096,14 @@ closing brace.
 | | `orelse` | `?T`, then a `T` | `T` |
 | | `or` `\|\|` | bool | bool |
 | | `and` `&&` | bool | bool |
-| | `==` `!=` `<` `<=` `>` `>=` | same type / numbers | bool |
-| | `^` | integers | integer |
+| | `==` `!=` `<` `<=` `>` `>=` | same type / numbers (an int and a float too) | bool |
+| | `xor` | integers | integer |
 | | `&` | integers | integer |
 | | `<<` `>>` | integers | integer |
 | | `+` `-` | numbers | int, or float if either side is float |
 | | `*` `/` `%` | numbers | int, or float if either side is float |
-| highest | `not` `!`, unary `-` | bool / number | same |
+| | `not` `!`, unary `-`, `&` `*` (4.3c) | bool / number | same |
+| highest | `^` (power, right to left) | numbers | int for two ints, else float |
 
 `and`/`&&`, `or`/`||` and `not`/`!` are the same operators, so use the
 shorter one. Comparing is always `==`; a single `=` is an assignment, and
@@ -985,14 +1116,68 @@ Parentheses group.
 comparisons, and `and` over `or` keep the order in the table, but a few mixes
 have no order worth remembering and **need parentheses** (E037):
 
-- a bit operator (`&` `^` `<<` `>>`) next to another operator that isn't
+- a bit operator (`&` `xor` `<<` `>>`) next to another operator that isn't
   `and`/`or`: `a & b == c`, `1 << n - 1`. Write `(a & b) == c`, `(1 << n) - 1`.
 - `orelse` next to any other operator: `x orelse y == z`. Write
   `(x orelse y) == z` or `x orelse (y == z)`.
 
 The same operator repeated is fine (`a & b & c`, `x orelse y orelse z`).
-Comparisons don't chain (`a < b < c` is an error: write
-`a < b && b < c`). There are no implicit conversions besides int → float, so
+
+**Math notation.** `*` is always written (`4*x`, never `4x`), so a name can
+never start with a digit and `4*x^2 + 3*x` reads as in math:
+
+- **`^` is a power**: `x^2`, `2^10`, `level^1.25`, `2.0^-1`. It binds
+  tighter than everything else, `-x^2` included (that is `-(x^2)`), and runs
+  right to left: `2^3^2` is `2^9`. Two integers give an integer, in the
+  base's type; a power that doesn't fit, or an integer to a negative power
+  (a fraction), stops the program, and a negative literal exponent on an
+  integer is E014 (`float(x)^-1`). A float on either side gives a float.
+  Bitwise xor, which other languages write `^`, is `xor`: `6 xor 3`.
+- **Comparisons chain** one way, as in math: `0 <= x < 10` is
+  `0 <= x and x < 10`, `a > b >= c` is `a > b and b >= c`. Mixing the
+  directions (`a < b > c`) or chaining `==`/`!=` is E001, and so is a call
+  in the middle (it would run twice: put it in a local first).
+- **An integer and a float can be compared** (`xp >= 4*level^1.25 + 10`):
+  the integer is compared as a float. Arithmetic still never mixes them.
+- **Math builtins**, for any number: `sqrt(x)`, `sin(x)`, `cos(x)`,
+  `tan(x)` (radians), `ln(x)`, `exp(x)` give a float; `floor(x)`, `ceil(x)`
+  and `round(x)` (halves away from zero) give an int.
+- **Math symbols** are other spellings of the same things, for those who
+  like them (`yumc fmt` leaves them as written):
+
+  | write | same as |
+  |---|---|
+  | `a ≤ b`, `a ≥ b`, `a ≠ b` | `a <= b`, `a >= b`, `a != b` |
+  | `a × b`, `a · b`, `a ÷ b` | `a * b`, `a * b`, `a / b` |
+  | `x²`, `x³`, `2¹⁰`, `x⁻¹` | `x^2`, `x^3`, `2^10`, `x^-1` |
+  | `√x`, `√(x + 1)` | `sqrt(x)`, `sqrt(x + 1)` |
+  | `π`, `τ` | `pi`, `tau` |
+
+  `√` takes what follows it as `-` does, so `√x²` is `√(x²)`.
+- **`n!`** is the factorial of an integer, `factorial(n)`: written right
+  after the value (`n!`, `(a + b)!`), it binds tighter than `^`, so
+  `2^3!` is `2^6` and `3!²` is `36`. A negative `n`, or a result too large
+  for the type (`21!` for an `int`), stops the program. `n != 3` is still
+  "not equal".
+- **`pi` and `tau`** (2π) are builtin constants, as exact as a `float`
+  holds them (`pi` is 3.141592653589793). A local, parameter, global or
+  constant with the same name hides them.
+- **Division.** `/` on two integers already divides as integers
+  (`7 / 2` is `3`), so there is no `//`: that stays a comment.
+- **`rand`** gives random numbers, seeded from the system when the program
+  starts:
+
+  | call | gives |
+  |---|---|
+  | `rand()` | a float, 0 ≤ r < 1 |
+  | `rand(n)` | an integer from `0` to `n - 1` (`xs[rand(xs.len)]`); with a float `n`, a float 0 ≤ r < n |
+  | `rand(a, b)` | an integer from `a` to `b`, both included (`rand(1, 6)` is a die); with a float, a ≤ r < b |
+
+  The result has the type of the first argument (`rand(damage)` with
+  `int damage` is an `int`). `rand(n)` with `n <= 0`, or `rand(a, b)` with
+  `b < a`, stops the program.
+
+There are no implicit conversions besides int → float, so
 `"hp: " + hp` is an error (E014): build text with a `|` line instead. Integer
 division truncates.
 
@@ -1075,15 +1260,17 @@ silently:
 - A parameter without a type is **any type**: its type is taken from the
   calls. If calls disagree, or there is none to learn from, it is E033.
 - `int` and `float` don't mix: `speed * n` with `n: int` is an error with the
-  fix: `speed * float(n)`. The only exception is an integer literal where a
-  float is expected (`float x = 3`, `2 * speed`).
+  fix: `speed * float(n)`. The exceptions are an integer literal where a
+  float is expected (`float x = 3`, `2 * speed`), comparing an int with a
+  float (`n < 2.5`), the math builtins (`sqrt(n)`) and `^` (`n^0.5`).
 - Built-in conversions: `float(int)`, `int(float)` (truncates), and
   `len(str or list) -> int`, also written `xs.len` / `name.len` (a struct
   field called `len` is still a field).
 - Other builtins: `print(a, b, ...)` prints str, int, float, bool and enum
   values separated by spaces, then a new line; `append(list, value)` adds to
   a list; `xs[i]` reads or assigns an item (`i` must be an integer);
-  `min(a, b)`, `max(a, b)`, `abs(x)` on numbers; `assert(cond)` stops the
+  `min(a, b)`, `max(a, b)`, `abs(x)` on numbers, `rand`, and the math builtins of
+  5.3c (`sqrt`, `sin`, `floor`, ...); `assert(cond)` stops the
   program with a message when `cond` is false.
 - Lists. Also compiled by yumc, for any item type unless noted:
 
@@ -1321,6 +1508,7 @@ Changing an expression law never needs the AI (section 8.2).
 | W121 | warning | Unused parameter or local (the program still compiles) |
 | W122 | warning | A method that doesn't use `self`: it could be a plain function |
 | W123 | warning | Two different integer types are mixed and the result can't be proven to fit the smaller one, so it is worked out in a wider type |
+| W124 | warning | A `$( code )` in prose uses an undeclared name that is a near miss of a real one (section 5.1e) |
 | E014 | error | Type mismatch (argument, binding or assignment) |
 | E015 | error | Binding the result of a function that returns nothing |
 | E016 | error | A law ranges over a parameter whose type yumc can't generate (only integers, float, bool, str, enums) |
@@ -1355,7 +1543,7 @@ Changing an expression law never needs the AI (section 8.2).
 | E049 | error | A `{` (function, block, `match`, `struct`, `enum`, `union` or `class`) that is never closed with `}` |
 | E050 | error | A `defer` that leaves its block itself: `<-`, or an `X` / `U` that would leave the `defer` (section 5.3d) |
 | E051 | error | `free` or `destroy` on something that isn't an object (a class or `?Class`) |
-| E052 | error | An object misused: a method or field of a `?Class` (it may be null), or a global that starts with an object (section 4.3b) |
+| E052 | error | An object misused: a method or field of a `?Class` (it may be null), or a global that starts with an object (section 4.3b); a pointer without a value (`int *p;`, section 4.3c) |
 | E053 | error | A `~` mood with no `|`, `@` or `§` line after it in its scope: it would shape nothing (section 5.5) |
 | E035 | error | `main` with more than one parameter, a parameter that isn't `[str]`, or a return value |
 | E036 | error | An assignment (`=`, `:=`, `::`, `+=`, `++`, ...) inside a condition or value; compare with `==` |
@@ -1414,6 +1602,11 @@ looks for them in three layers, cheapest first:
    `contradictions = stop` (the default) the build stops there, before the
    expensive call. `warn` reports and continues; `off` skips the check. The
    answer is cached by prompt, so an unchanged source is never asked twice.
+   When every hole goes to the `triage` model anyway (all simple), there is
+   no expensive call to protect: the filler lists contradictions in a
+   `#contradictions` section of its own answer instead, and the separate
+   call is skipped. If the backend can't run at all (`claude` not installed,
+   no API key), the build stops at the first call.
 
 ## 7. Targets
 

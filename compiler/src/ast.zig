@@ -89,10 +89,10 @@ pub const Ret = struct {
     implicit: bool = false,
 };
 
-/// `import abc: abc.yum` or `import shapes: lib/shapes.yum`: a name, then a path
+/// `import abc abc.yum` or `import shapes lib/shapes.yum`: a name, then a path
 /// (the rest of the line, relative to the file, no quotes). The other
 /// file's declarations are used through the name: `abc.triangle(5)`.
-/// `import: abc.yum` has no name: the declarations are used as they are.
+/// `import abc.yum` has no name: the declarations are used as they are.
 pub const Import = struct {
     /// The name the importing file uses for the other file ("" when silent).
     name: []const u8,
@@ -385,7 +385,7 @@ pub const File = struct {
     attrs: []Attr,
     types: []TypeDecl = &.{},
     consts: []Const = &.{},
-    /// `import NAME: PATH` and `import: PATH` lines (resolved by project.load).
+    /// `import NAME PATH` and `import PATH` lines (resolved by project.load).
     imports: []Import = &.{},
     /// `@ text` lines at the top level: declarations the AI writes as Yum code
     /// (fill.zig). Only the parser's own result has them.
@@ -525,10 +525,12 @@ pub fn findMethod(file: File, class: []const u8, name: []const u8) ?*const Fn {
 /// rather than the root variable itself? `node.value = 3` changes the object
 /// `node` refers to, not `node`.
 pub fn throughObject(file: File, e: Expr, root_ty: []const u8) bool {
+    // `*p = 3` changes what `p` points at, not `p`
+    if (isDeref(e)) return true;
     if (e.kind != .field and e.kind != .index) return false;
     const base = e.lhs.?.*;
     const bt = pathType(file, base, root_ty) orelse return false;
-    if (isClass(bt)) return true;
+    if (isClass(bt) or pointee(bt) != null) return true;
     return throughObject(file, base, root_ty);
 }
 
@@ -538,7 +540,8 @@ fn pathType(file: File, e: Expr, root_ty: []const u8) ?[]const u8 {
         .ident => return canFailBase(root_ty),
         .field => {
             const bt = pathType(file, e.lhs.?.*, root_ty) orelse return null;
-            const td = findType(file, canFailBase(bt)) orelse return null;
+            // `p.hp` on a pointer `p` is the field of what it points at
+            const td = findType(file, pointee(bt) orelse canFailBase(bt)) orelse return null;
             const f = td.field(e.op) orelse return null;
             return f.ty;
         },
@@ -593,6 +596,22 @@ fn canFailBase(t: []const u8) []const u8 {
     return if (t.len > 0 and t[0] == '!') t[1..] else t;
 }
 
+/// The `T` of a pointer type `*T` (written `T *name` or `*T name`), or null
+/// when `t` isn't a pointer.
+pub fn pointee(t: []const u8) ?[]const u8 {
+    const b = canFailBase(t);
+    return if (b.len > 1 and b[0] == '*') b[1..] else null;
+}
+
+/// `*p` or `&x`: a dereference or an address.
+pub fn isDeref(e: Expr) bool {
+    return e.kind == .unary and u.eql(e.op, "*");
+}
+
+pub fn isAddress(e: Expr) bool {
+    return e.kind == .unary and u.eql(e.op, "&");
+}
+
 pub fn isSizedInt(t: []const u8) bool {
     const b = canFailBase(t);
     for (sized_ints) |s| if (u.eql(b, s)) return true;
@@ -619,8 +638,22 @@ pub fn unify(a: []const u8, b: []const u8) ?[]const u8 {
 
 // ---- what the source leaves out ---------------------------------------------------
 
+/// Math builtins: a number in, a float out (`floor`, `ceil` and `round` give an int).
+pub const math_fns = [_][]const u8{ "sqrt", "sin", "cos", "tan", "ln", "exp", "floor", "ceil", "round" };
+
+pub fn isMathFn(name: []const u8) bool {
+    for (math_fns) |m| if (u.eql(name, m)) return true;
+    return false;
+}
+
+/// `pi` (also `π`) and `tau` (`τ`): builtin constants, as exact as a float
+/// holds them. A local, parameter, global or constant of that name hides them.
+pub fn isMathConst(name: []const u8) bool {
+    return u.eql(name, "pi") or u.eql(name, "tau");
+}
+
 /// Builtins that give a value.
-pub const value_builtins = [_][]const u8{ "float", "int", "len", "min", "max", "abs", "str", "pop" } ++ sized_ints;
+pub const value_builtins = [_][]const u8{ "float", "int", "len", "min", "max", "abs", "str", "pop", "rand", "factorial" } ++ sized_ints ++ math_fns;
 
 pub fn isValueBuiltin(name: []const u8) bool {
     for (value_builtins) |b| if (u.eql(name, b)) return true;
@@ -716,6 +749,9 @@ const MutOf = struct {
     fn changes(w: MutOf, target: Expr) bool {
         const r = rootName(target) orelse return false;
         if (!u.eql(r, w.name)) return false;
+        // `*p = 3`, `(*p).hp = 3`: what `p` points at changes, not `p`
+        var t = target;
+        while (t.kind == .field or t.kind == .index or isDeref(t)) : (t = t.lhs.?.*) if (isDeref(t)) return false;
         if (w.file) |f| if (throughObject(f, target, w.ty)) return false;
         return true;
     }
@@ -724,7 +760,7 @@ const MutOf = struct {
 /// The variable at the root of `a.b[i].c`.
 pub fn rootName(e: Expr) ?[]const u8 {
     var r = e;
-    while (r.kind == .field or r.kind == .index) r = r.lhs.?.*;
+    while (r.kind == .field or r.kind == .index or isDeref(r)) r = r.lhs.?.*;
     return if (r.kind == .ident) r.text else null;
 }
 
@@ -763,7 +799,11 @@ fn exprChanges(e: Expr, w: MutOf) bool {
             for (c.args) |a| if (exprChanges(a, w)) return true;
             return false;
         },
-        .unary => return exprChanges(e.lhs.?.*, w),
+        .unary => {
+            // `&x` hands out a way to change `x`
+            if (isAddress(e) and w.changes(e.lhs.?.*)) return true;
+            return exprChanges(e.lhs.?.*, w);
+        },
         .binary, .index => return exprChanges(e.lhs.?.*, w) or exprChanges(e.rhs.?.*, w),
         .field => return exprChanges(e.lhs.?.*, w),
         .struct_lit => {
@@ -783,6 +823,12 @@ fn condMutates(c: Cond, w: MutOf) bool {
         .expr => |e| exprChanges(e, w),
         .prose => false,
     };
+}
+
+/// `if | read $name, or exit |`: a prose condition may change what it names,
+/// as a `|` line may.
+fn proseCondMut(c: Cond, w: MutOf, m: *Mut) void {
+    if (c == .prose and m.* == .never and hasWord(c.prose, w.name)) m.* = .prose;
 }
 
 fn scanMut(stmts: []const Stmt, w: MutOf, m: *Mut) void {
@@ -810,11 +856,17 @@ fn scanMut(stmts: []const Stmt, w: MutOf, m: *Mut) void {
         },
         .@"if" => |f| {
             if (condMutates(f.cond, w)) m.* = .code;
+            proseCondMut(f.cond, w, m);
+            if (f.unless) |c| {
+                if (condMutates(c, w)) m.* = .code;
+                proseCondMut(c, w, m);
+            }
             scanMut(f.then, w, m);
             if (f.else_body) |eb| scanMut(eb, w, m);
         },
         .@"while" => |wh| {
             if (condMutates(wh.cond, w)) m.* = .code;
+            proseCondMut(wh.cond, w, m);
             scanMut(wh.body, w, m);
         },
         .@"for" => |f| scanMut(f.body, w, m),

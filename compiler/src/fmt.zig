@@ -133,7 +133,21 @@ pub fn sameProgram(path: []const u8, a: []const u8, b: []const u8) bool {
     const fb = parser.parse(path, b, &db);
     if (da.list.items.len != db.list.items.len) return false;
     if (fa.fns.len != fb.fns.len or fa.imports.len != fb.imports.len) return false;
-    return u.eql(canon.fileText(fa, &.{}, false), canon.fileText(fb, &.{}, false));
+    return u.eql(closersLeft(canon.fileText(fa, &.{}, false)), closersLeft(canon.fileText(fb, &.{}, false)));
+}
+
+/// `text` with every line that is only a `}` moved to the left edge: how far
+/// in the closing brace of an `explicit` block stands is layout, not meaning.
+fn closersLeft(text: []const u8) []const u8 {
+    var out: u.Str = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    var first = true;
+    while (it.next()) |line| {
+        if (!first) u.put(&out, "\n");
+        first = false;
+        u.put(&out, if (u.eql(u.trim(line), "}")) "}" else line);
+    }
+    return out.items;
 }
 
 test "format" {

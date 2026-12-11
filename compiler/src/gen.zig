@@ -1181,6 +1181,47 @@ fn showNotes(cfg: Config, file: ast.File, text: []const u8, fresh: []const []con
 /// Ask the cheap model whether the functions about to be generated contradict
 /// themselves or the rest. Cached by prompt, so an unchanged source is never
 /// asked twice. Returns false if the build should stop.
+/// The contradiction check costs a call of its own, worth it only before a call
+/// to a dearer model. When every hole goes to the triage model anyway, the
+/// filler is asked to report contradictions in its answer instead.
+fn foldsContradictions(cfg: Config, plan: anytype) bool {
+    if (u.eql(cfg.contradictions, "off") or u.eql(cfg.triage, "off")) return false;
+    for (plan) |b| if (!u.eql(b.model, cfg.triage)) return false;
+    return true;
+}
+
+const contradictions_rule =
+    \\
+    \\Also, before the holes: if two plain-language lines (or a line and the code) clearly
+    \\cannot both be true ("2D" and "a 3D camera", "never exits" and "quit on Escape"), add a
+    \\section `#contradictions` with one line each, `L<a> L<b>: short reason`, then fill the
+    \\holes as usual. Leave the section out otherwise: ambiguity, missing details, steps in
+    \\sequence, different cases of an `if`, and a line that does more than the code next to it
+    \\are not contradictions. If in doubt, leave it out.
+    \\
+;
+
+fn withContradictions(system: []const u8, fold: bool) []const u8 {
+    return if (fold) u.fmt("{s}{s}", .{ system, contradictions_rule }) else system;
+}
+
+/// The `#contradictions` section of a fill answer: each line is shown. False
+/// when they stop the build (`contradictions = stop`).
+fn foldedContradictions(cfg: Config, file: ast.File, answer: []const u8) bool {
+    const body = blockBody(parseReply(answer, cfg.comment()), "contradictions") orelse return true;
+    var found: usize = 0;
+    for (u.splitLines(body)) |line| {
+        const t = u.trim(line);
+        if (t.len == 0 or u.eql(t, "NONE")) continue;
+        found += 1;
+        u.print("{s} {s}: {s}\n", .{ u.yellow("contradiction?"), file.path, t });
+    }
+    if (found == 0 or u.eql(cfg.contradictions, "warn")) return true;
+    u.print("{s} the source seems to contradict itself, so the filled holes were not used.\n" ++
+        "       Fix it, or set `contradictions = warn` in .yumconfig if the check is wrong.\n", .{u.red("error:")});
+    return false;
+}
+
 fn contradictionCheck(cfg: Config, file: ast.File, filler: []const []const u8, dirty: []const []const u8) bool {
     if (u.eql(cfg.contradictions, "off") or u.eql(cfg.triage, "off") or dirty.len == 0) return true;
     var q: u.Str = .empty;
@@ -1661,7 +1702,7 @@ fn holesSystemPrompt(cfg: Config, needs: Needs) []const u8 {
         \\  `// yum:children` where yumc puts the compiled nested statements (a loop body, say).
         \\
     );
-    if (needs.cond) u.put(&s, "- cond: a single Zig boolean expression, nothing else.\n");
+    if (needs.cond) u.put(&s, "- cond: a single Zig boolean expression, nothing else. When the text also asks for work\n  first (read input into a variable, say), do it in a labeled block: `blk: { ...; break :blk ok; }`.\n");
     if (needs.law) u.put(&s, "- law: the body of a Zig test that checks the property.\n");
     u.put(&s,
         \\
@@ -1729,7 +1770,7 @@ fn holesSystemPromptC(cfg: Config, needs: Needs, user: []const u8) []const u8 {
         \\  `// yum:children` where yumc puts the compiled nested statements (a loop body, say).
         \\
     );
-    if (needs.cond) u.put(&s, "- cond: a single C expression that is true or false, nothing else (no `;`).\n");
+    if (needs.cond) u.put(&s, "- cond: a single C expression that is true or false, nothing else (no `;` after it). When the text\n  also asks for work first (read input into a variable, say), use a statement expression: `({ ...; ok; })`.\n");
     if (needs.law) u.put(&s, "- law: statements in an `int` function that checks the property: `return 0;` where it fails (yumc ends it with `return 1;`).\n");
     u.put(&s,
         \\
@@ -2058,7 +2099,7 @@ fn replyLabel(t: []const u8) ?[]const u8 {
     if (t.len < 2 or t[0] != '#') return null;
     const rest = u.trim(t[1..]);
     if (rest.len == 0) return null;
-    if (u.eql(rest, "prelude") or u.startsWith(rest, "helpers ") or u.startsWith(rest, "fn ")) return rest;
+    if (u.eql(rest, "prelude") or u.eql(rest, "contradictions") or u.startsWith(rest, "helpers ") or u.startsWith(rest, "fn ")) return rest;
     for (rest) |ch| if (!std.ascii.isDigit(ch)) return null;
     return rest;
 }
@@ -2092,6 +2133,35 @@ fn applyAnswer(cfg: Config, answer: []const u8, states: []FnState, prelude: *[]c
         applied += 1;
     }
     return applied;
+}
+
+test "contradictions ride along with a fill that goes to the cheap model" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    u.gpa = arena.allocator();
+    const T = std.testing;
+    const cfg: Config = .{};
+    const B = struct { model: []const u8 };
+    // all cheap: no call of its own; anything dearer: the separate check guards it
+    try T.expect(foldsContradictions(cfg, [_]B{.{ .model = cfg.triage }}));
+    try T.expect(!foldsContradictions(cfg, [_]B{ .{ .model = cfg.triage }, .{ .model = "claude-opus-5-5" } }));
+    var off = cfg;
+    off.contradictions = "off";
+    try T.expect(!foldsContradictions(off, [_]B{.{ .model = cfg.triage }}));
+    try T.expect(std.mem.indexOf(u8, withContradictions("sys", true), "#contradictions") != null);
+    try T.expectEqualStrings("sys", withContradictions("sys", false));
+
+    var d: ast.Diags = .{};
+    const file = @import("parser.zig").parse("t.yum", "main {\n}\n", &d);
+    const with = "#contradictions\nL3 L5: \"2D\" and \"a 3D camera\"\n#1\nx > 3\n";
+    try T.expect(foldedContradictions(cfg, file, "#1\nx > 3\n"));
+    try T.expect(foldedContradictions(cfg, file, "#contradictions\nNONE\n#1\nx > 3\n"));
+    try T.expect(!foldedContradictions(cfg, file, with));
+    var warn = cfg;
+    warn.contradictions = "warn";
+    try T.expect(foldedContradictions(warn, file, with));
+    // the holes after the section are still read
+    try T.expectEqualStrings("x > 3\n", blockBody(parseReply(with, "//"), "1").?);
 }
 
 test "short replies" {
@@ -2606,6 +2676,8 @@ fn buildCompiled(cfg: Config, file: ast.File, opts: BuildOptions, prev: ?Section
     var cheap_refs: []const HoleRef = &.{};
     if (open > 0) {
         const plan = planBatches(cfg, file, prelude, states, holeRefs(states, true));
+        // every hole goes to the cheap model anyway: it looks for contradictions while it fills them
+        const fold = foldsContradictions(cfg, plan);
         if (plan.len > 1 or plan[0].simple) for (plan) |b| {
             u.print("{s} {d} {s} hole(s) go to {s}\n", .{ u.cyan("yumc:"), b.refs.len, if (b.simple) "simple" else "other", b.model });
         };
@@ -2613,8 +2685,8 @@ fn buildCompiled(cfg: Config, file: ast.File, opts: BuildOptions, prev: ?Section
             var total: usize = 0;
             for (plan, 0..) |b, i| {
                 if (plan.len > 1) u.print("==== call {d} of {d}: {s}, effort {s}\n\n", .{ i + 1, plan.len, b.model, b.effort });
-                u.print("{s}\n\n---\n\n{s}\n", .{ backend.withPreamble(b.system), b.user });
-                total += b.inputTokens();
+                u.print("{s}\n\n---\n\n{s}\n", .{ backend.withPreamble(withContradictions(b.system, fold)), b.user });
+                total += (backend.withPreamble(withContradictions(b.system, fold)).len + b.user.len) / 4;
             }
             u.print("{s} would send ~{s} tokens; nothing was sent\n", .{ u.cyan("yumc:"), backend.kilo(total) });
             // what the plan is estimated to cost, next to one call to the main model
@@ -2636,14 +2708,18 @@ fn buildCompiled(cfg: Config, file: ast.File, opts: BuildOptions, prev: ?Section
                 break;
             }
         };
-        if (!contradictionCheck(cfg, file, filler, with_holes.items)) {
+        if (!fold and !contradictionCheck(cfg, file, filler, with_holes.items)) {
             report();
             return false;
         }
         for (plan) |b| {
             // a later call sees the prelude an earlier one may have changed
             const batch = if (b.simple or plan.len == 1) b else makeBatch(cfg, file, prelude, states, b.refs, false);
-            const answer = try backend.generate(cfg, .{ .model = batch.model, .effort = batch.effort, .system = batch.system, .user = batch.user, .label = u.fmt("filling {d} {s}prose hole(s)", .{ batch.refs.len, if (batch.simple) "simple " else "" }) });
+            const answer = try backend.generate(cfg, .{ .model = batch.model, .effort = batch.effort, .system = withContradictions(batch.system, fold), .user = batch.user, .label = u.fmt("filling {d} {s}prose hole(s)", .{ batch.refs.len, if (batch.simple) "simple " else "" }) });
+            if (fold and !foldedContradictions(cfg, file, answer)) {
+                report();
+                return false;
+            }
             _ = applyAnswer(cfg, answer, states, &prelude, batch.refs);
             if (batch.simple) cheap_refs = batch.refs;
         }

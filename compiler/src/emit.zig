@@ -48,9 +48,15 @@ pub fn ident(name: []const u8) []const u8 {
     return name;
 }
 
+/// A name, a field or an item: needs no parentheses before `.*`.
+fn simplePath(e: ast.Expr) bool {
+    return e.kind == .ident or e.kind == .field or e.kind == .index;
+}
+
 pub fn zigType(t: []const u8) []const u8 {
     if (t.len > 0 and t[0] == '!') return u.fmt("!{s}", .{zigType(t[1..])});
     if (t.len > 1 and t[0] == '?') return u.fmt("?{s}", .{zigType(t[1..])});
+    if (ast.pointee(t)) |p| return u.fmt("*{s}", .{zigType(p)});
     if (t.len >= 2 and t[0] == '[' and t[t.len - 1] == ']') return u.fmt("std.ArrayList({s})", .{zigType(u.trim(t[1 .. t.len - 1]))});
     if (u.eql(t, "int")) return "i64";
     if (u.eql(t, "float")) return "f64";
@@ -167,13 +173,17 @@ pub const Cx = struct {
                 if (cx.isParam(e.text)) |p| return p.ty;
                 if (ast.findConst(cx.file, e.text)) |k| return k.ty;
                 if (cx.file.findLet(e.text)) |l| return l.ty;
+                if (ast.isMathConst(e.text)) return "float";
                 return "int";
             },
             .field => {
                 const base = e.lhs.?.*;
                 if (base.kind == .ident) if (ast.findType(cx.file, base.text)) |td| return td.name;
-                if (isLen(cx.typeOf(base), e.op)) return "int";
-                const td = ast.findType(cx.file, baseType(cx.typeOf(base))) orelse return "int";
+                // `p.hp` on a pointer is the field of what it points at
+                const whole = cx.typeOf(base);
+                const bt = ast.pointee(whole) orelse whole;
+                if (isLen(bt, e.op)) return "int";
+                const td = ast.findType(cx.file, baseType(bt)) orelse return "int";
                 const f = td.field(e.op) orelse return "int";
                 return f.ty orelse td.name;
             },
@@ -202,17 +212,27 @@ pub const Cx = struct {
                 if (ast.isSizedInt(cl.name)) return cl.name;
                 if (cl.args.len == 2 and (u.eql(cl.name, "min") or u.eql(cl.name, "max"))) return cx.meet(cl.args[0], cl.args[1]);
                 if (cl.args.len == 1 and u.eql(cl.name, "abs")) return baseType(cx.typeOf(cl.args[0]));
+                if (ast.isMathFn(cl.name)) return if (u.eql(cl.name, "floor") or u.eql(cl.name, "ceil") or u.eql(cl.name, "round")) "int" else "float";
+                if (u.eql(cl.name, "rand") and cx.file.findFn("rand") == null) return if (cl.args.len == 0 or isFloat(cx.typeOf(cl.args[0])) or (cl.args.len == 2 and isFloat(cx.typeOf(cl.args[1])))) "float" else baseType(cx.typeOf(cl.args[0]));
+                if (u.eql(cl.name, "factorial") and cl.args.len == 1 and cx.file.findFn("factorial") == null) return baseType(cx.typeOf(cl.args[0]));
                 if (u.eql(cl.name, "print") or u.eql(cl.name, "append") or u.eql(cl.name, "assert")) return "void";
                 return "int"; // int(), len()
             },
-            .unary => return if (u.eql(e.op, "not")) "bool" else baseType(cx.typeOf(e.lhs.?.*)),
+            .unary => {
+                if (u.eql(e.op, "not")) return "bool";
+                const t = cx.typeOf(e.lhs.?.*);
+                if (u.eql(e.op, "&")) return u.fmt("*{s}", .{baseType(t)});
+                if (u.eql(e.op, "*")) return ast.pointee(t) orelse "int";
+                return baseType(t);
+            },
             .binary => {
                 if (u.eql(e.op, "orelse")) {
                     const rt = cx.typeOf(e.rhs.?.*);
                     return if (rt.len > 1 and rt[0] == '?') rt else payloadOf(cx.typeOf(e.lhs.?.*));
                 }
                 if (u.eql(e.op, "+") and u.eql(baseType(cx.typeOf(e.lhs.?.*)), "str")) return "str";
-                if (isOp(e.op, &.{ "+", "-", "*", "/", "%", "&", "^" })) return cx.meetOp(e.op, e.lhs.?.*, e.rhs.?.*);
+                if (u.eql(e.op, "^")) return if (isFloat(cx.typeOf(e.lhs.?.*)) or isFloat(cx.typeOf(e.rhs.?.*))) "float" else baseType(cx.typeOf(e.lhs.?.*));
+                if (isOp(e.op, &.{ "+", "-", "*", "/", "%", "&", "xor" })) return cx.meetOp(e.op, e.lhs.?.*, e.rhs.?.*);
                 if (isOp(e.op, &.{ "<<", ">>" })) return baseType(cx.typeOf(e.lhs.?.*));
                 return "bool";
             },
@@ -242,6 +262,7 @@ pub const Cx = struct {
         // a `?T` is filled like a T
         const want = payloadOf(baseType(want_type));
         if (e.kind == .list) return cx.listLit(e, elemOf(want));
+        if (u.eql(want, "float") and !isLiteral(e) and ast.isInt(baseType(cx.typeOf(e)))) return u.fmt("@as(f64, @floatFromInt({s}))", .{cx.expr(e)});
         if (ast.isInt(want) and !isLiteral(e)) {
             const got = baseType(cx.typeOf(e));
             if (ast.isInt(got) and !u.eql(zigType(got), zigType(want))) {
@@ -249,6 +270,18 @@ pub const Cx = struct {
             }
         }
         return cx.expr(e);
+    }
+
+    /// `pi` or `tau` that no local, parameter, constant or global hides.
+    pub fn isMathConst(cx: *Cx, name: []const u8) bool {
+        return ast.isMathConst(name) and cx.lookup(name) == null and cx.isParam(name) == null and ast.findConst(cx.file, name) == null and cx.file.findLet(name) == null;
+    }
+
+    /// `e` as an f64, whatever number it is.
+    pub fn asFloat(cx: *Cx, e: ast.Expr) []const u8 {
+        if (isFloat(cx.typeOf(e))) return cx.expr(e);
+        if (isLiteral(e)) return u.fmt("@as(f64, {s})", .{cx.expr(e)});
+        return u.fmt("@as(f64, @floatFromInt({s}))", .{cx.expr(e)});
     }
 
     /// A list literal allocates; lists live as long as the program.
@@ -270,6 +303,7 @@ pub const Cx = struct {
             .string, .int, .float, .boolean, .null_lit => return e.text,
             .ident => {
                 if (cx.lookup(e.text) == null) if (cx.isParam(e.text) != null) return if (cx.param_prefix.len > 0) u.fmt("{s}{s}", .{ cx.param_prefix, e.text }) else ident(e.text);
+                if (cx.isMathConst(e.text)) return u.fmt("@as(f64, std.math.{s})", .{e.text});
                 return ident(e.text);
             },
             .field => {
@@ -278,10 +312,12 @@ pub const Cx = struct {
                     if (td.kind == .@"union") return u.fmt("{s}{{ .{s} = {{}} }}", .{ td.name, ident(e.op) });
                     return u.fmt("{s}.{s}", .{ td.name, ident(e.op) });
                 };
-                if (isLen(cx.typeOf(base), e.op)) {
+                const bwhole = cx.typeOf(base);
+                const btype = ast.pointee(bwhole) orelse bwhole;
+                if (isLen(btype, e.op)) {
                     // `xs.len`: the length of a list or a string, as an `int`
                     const inner = cx.expr(base);
-                    return if (isList(cx.typeOf(base))) u.fmt("@as(i64, @intCast({s}.items.len))", .{inner}) else u.fmt("@as(i64, @intCast({s}.len))", .{inner});
+                    return if (isList(btype)) u.fmt("@as(i64, @intCast({s}.items.len))", .{inner}) else u.fmt("@as(i64, @intCast({s}.len))", .{inner});
                 }
                 return u.fmt("{s}.{s}", .{ cx.expr(base), ident(e.op) });
             },
@@ -318,6 +354,9 @@ pub const Cx = struct {
             .call => return cx.call(e.call.?.*),
             .unary => {
                 const z = cx.expr(e.lhs.?.*);
+                // `&x` is `&x`; `*p` is `p.*`
+                if (u.eql(e.op, "&")) return u.fmt("&{s}", .{z});
+                if (u.eql(e.op, "*")) return if (simplePath(e.lhs.?.*)) u.fmt("{s}.*", .{z}) else u.fmt("({s}).*", .{z});
                 return if (u.eql(e.op, "not")) u.fmt("!({s})", .{z}) else u.fmt("-({s})", .{z});
             },
             .binary => {
@@ -333,6 +372,12 @@ pub const Cx = struct {
                     return if (u.eql(op, "!=")) u.fmt("!{s}", .{eq}) else eq;
                 }
                 if (u.eql(lt, "str") and u.eql(op, "+")) return u.fmt("yum_str.concat({s}, {s})", .{ cx.expr(le), cx.expr(re) });
+                if (u.eql(op, "^")) {
+                    // a float on either side: std.math.pow; two integers: std.math.powi, in the base's type
+                    if (isFloat(cx.typeOf(le)) or isFloat(cx.typeOf(re))) return u.fmt("std.math.pow(f64, {s}, {s})", .{ cx.asFloat(le), cx.asFloat(re) });
+                    const zt = zigType(lt);
+                    return u.fmt("(std.math.powi({s}, {s}, @intCast({s})) catch @panic(\"`{s}` doesn't fit in {s}, or is a fraction (use a float)\"))", .{ zt, cx.expr(le), cx.expr(re), escape(e.text), lt });
+                }
                 if (isOp(op, &.{ "<<", ">>" })) {
                     return u.fmt("std.math.{s}({s}, {s}, {s})", .{ if (op[0] == '<') "shl" else "shr", zigType(lt), cx.expr(le), cx.expr(re) });
                 }
@@ -359,7 +404,7 @@ pub const Cx = struct {
                 if (float and isLiteral(le) and isLiteral(re)) l = u.fmt("@as(f64, {s})", .{l});
                 if (u.eql(op, "/") and !float) return u.fmt("@divTrunc({s}, {s})", .{ l, r });
                 if (u.eql(op, "%")) return u.fmt("@rem({s}, {s})", .{ l, r });
-                return u.fmt("({s} {s} {s})", .{ l, op, r });
+                return u.fmt("({s} {s} {s})", .{ l, if (u.eql(op, "xor")) "^" else op, r });
             },
         }
     }
@@ -397,8 +442,22 @@ pub const Cx = struct {
     }
 
     /// Builtin functions with one or two arguments, or null.
+    /// `rand(...)` and `n!` (`factorial(n)`), through the `yum_math` helpers.
+    fn mathCall(cx: *Cx, c: ast.Call) []const u8 {
+        if (u.eql(c.name, "factorial")) return u.fmt("@as({s}, @intCast(yum_math.factorial(@intCast({s}))))", .{ zigType(baseType(cx.typeOf(c.args[0]))), cx.expr(c.args[0]) });
+        if (c.args.len == 0) return "yum_math.unit()";
+        if (isFloat(cx.typeOf(c.args[0])) or (c.args.len == 2 and isFloat(cx.typeOf(c.args[1])))) {
+            if (c.args.len == 1) return u.fmt("(yum_math.unit() * {s})", .{cx.asFloat(c.args[0])});
+            return u.fmt("yum_math.betweenFloat({s}, {s})", .{ cx.asFloat(c.args[0]), cx.asFloat(c.args[1]) });
+        }
+        const zt = zigType(baseType(cx.typeOf(c.args[0])));
+        if (c.args.len == 1) return u.fmt("@as({s}, @intCast(yum_math.below(@intCast({s}))))", .{ zt, cx.expr(c.args[0]) });
+        return u.fmt("@as({s}, @intCast(yum_math.between(@intCast({s}), @intCast({s}))))", .{ zt, cx.expr(c.args[0]), cx.expr(c.args[1]) });
+    }
+
     fn builtin(cx: *Cx, c: ast.Call) ?[]const u8 {
         const name = c.name;
+        if (u.eql(name, "rand") or u.eql(name, "factorial")) return cx.mathCall(c);
         if (c.args.len == 2) {
             if (u.eql(name, "append")) {
                 const el = elemOf(cx.typeOf(c.args[0]));
@@ -426,6 +485,11 @@ pub const Cx = struct {
             if (isFloat(at)) return u.fmt("@abs(@as(f64, {s}))", .{a});
             // @abs of a signed integer gives the unsigned type: convert it back
             return u.fmt("@as({s}, @intCast(@abs(@as({s}, {s}))))", .{ zigType(at), zigType(at), a });
+        }
+        if (ast.isMathFn(name)) {
+            const x = cx.asFloat(arg);
+            if (u.eql(name, "floor") or u.eql(name, "ceil") or u.eql(name, "round")) return u.fmt("@as(i64, @intFromFloat(@{s}({s})))", .{ name, x });
+            return u.fmt("@{s}({s})", .{ if (u.eql(name, "ln")) "log" else name, x });
         }
         if (u.eql(name, "free") or u.eql(name, "destroy")) return u.fmt("yum_mem.{s}({s})", .{ name, a });
         if (u.eql(name, "assert")) {
@@ -603,6 +667,43 @@ const fs_helpers = [_]struct { name: []const u8, code: []const u8 }{
 };
 
 /// The Zig behind objects of classes: `Name{ ... }`, `free` and `destroy` (SPEC.md 4.3b).
+/// `rand` (seeded from the system once) and `n!`.
+const math_helpers =
+    \\const yum_math = struct {
+    \\    var yum_prng: ?std.Random.DefaultPrng = null;
+    \\    fn yum_rng() std.Random {
+    \\        if (yum_prng == null) {
+    \\            var yum_seed: u64 = undefined;
+    \\            std.Io.random(std.Io.Threaded.global_single_threaded.io(), std.mem.asBytes(&yum_seed));
+    \\            yum_prng = std.Random.DefaultPrng.init(yum_seed);
+    \\        }
+    \\        return yum_prng.?.random();
+    \\    }
+    \\    pub fn unit() f64 {
+    \\        return yum_rng().float(f64);
+    \\    }
+    \\    pub fn below(yum_n: i64) i64 {
+    \\        if (yum_n <= 0) @panic("rand(n) needs n > 0");
+    \\        return yum_rng().intRangeLessThan(i64, 0, yum_n);
+    \\    }
+    \\    pub fn between(yum_a: i64, yum_b: i64) i64 {
+    \\        if (yum_b < yum_a) @panic("rand(a, b) needs a <= b");
+    \\        return yum_rng().intRangeAtMost(i64, yum_a, yum_b);
+    \\    }
+    \\    pub fn betweenFloat(yum_a: f64, yum_b: f64) f64 {
+    \\        return yum_a + (yum_b - yum_a) * unit();
+    \\    }
+    \\    pub fn factorial(yum_n: i64) i64 {
+    \\        if (yum_n < 0) @panic("n! needs n >= 0");
+    \\        var yum_r: i64 = 1;
+    \\        var yum_i: i64 = 2;
+    \\        while (yum_i <= yum_n) : (yum_i += 1) yum_r = std.math.mul(i64, yum_r, yum_i) catch @panic("n! is too large for an integer");
+    \\        return yum_r;
+    \\    }
+    \\};
+    \\
+;
+
 const mem_helpers =
     \\const yum_mem = struct {
     \\    const yum_a = std.heap.smp_allocator;
@@ -802,7 +903,7 @@ pub fn builtinsSection(cfg: Config, code: []const u8) []const u8 {
         if (std.mem.indexOf(u8, code, u.fmt("yum_fs.{s}(", .{h.name})) == null) continue;
         u.putf(&body, "\n{s}\n", .{h.code});
     }
-    const helpers: []const u8 = u.fmt("{s}{s}{s}", .{ if (std.mem.indexOf(u8, code, "yum_c.") != null) c_helpers else "", if (std.mem.indexOf(u8, code, "yum_str.") != null) str_helpers else "", if (std.mem.indexOf(u8, code, "yum_mem.") != null) mem_helpers else "" });
+    const helpers: []const u8 = u.fmt("{s}{s}{s}{s}", .{ if (std.mem.indexOf(u8, code, "yum_c.") != null) c_helpers else "", if (std.mem.indexOf(u8, code, "yum_str.") != null) str_helpers else "", if (std.mem.indexOf(u8, code, "yum_mem.") != null) mem_helpers else "", if (std.mem.indexOf(u8, code, "yum_math.") != null) math_helpers else "" });
     if (body.items.len == 0 and helpers.len == 0) return "";
     if (body.items.len == 0) return u.fmt("{s} yum:begin builtins\n{s} Compiled by yumc for the builtins and calls to and from C, not by the AI.\n{s}{s} yum:end builtins", .{ cfg.comment(), cfg.comment(), helpers, cfg.comment() });
     const cp = cfg.comment();
@@ -954,6 +1055,40 @@ pub fn holeRefs(cx: *Cx, text: []const u8, lang: refs.Lang) []const []const u8 {
         else
             refs.global(cx.file, r.root) orelse continue;
         if (refs.describe(cx.file, lang, t, r.path)) |line| u.append([]const u8, &out, line);
+    }
+    // `$( code )`: Yum code to run there as written, and the names it uses
+    for (refs.scanCode(text)) |c| {
+        const code = c.code(text);
+        u.append([]const u8, &out, u.fmt("`{s}` is Yum code that must run right here, exactly as written: translate it as it is, and don't drop or change it (`&x` is a pointer to `x`, `*p` is what the pointer `p` points at; a name that isn't declared is one the hole's text brings in)", .{code}));
+        var i: usize = 0;
+        while (i < code.len) {
+            if (code[i] == '"') {
+                i += 1;
+                while (i < code.len and code[i] != '"') : (i += 1) if (code[i] == '\\') {
+                    i += 1;
+                };
+                i += 1;
+                continue;
+            }
+            if (!u.isIdentStart(code[i]) or (i > 0 and (u.isIdentChar(code[i - 1]) or code[i - 1] == '.'))) {
+                i += 1;
+                continue;
+            }
+            var end = i;
+            while (end < code.len and u.isIdentChar(code[end])) end += 1;
+            const name = code[i..end];
+            i = end;
+            var dup = false;
+            for (seen.items) |s| dup = dup or u.eql(s, name);
+            if (dup) continue;
+            u.append([]const u8, &seen, name);
+            const t: refs.Target = if (cx.lookup(name)) |v|
+                .{ .kind = if (cx.isParam(name) != null) .param else .local, .name = name, .ty = v.ty }
+            else
+                refs.global(cx.file, name) orelse continue;
+            if (t.kind == .function or t.kind == .type) continue;
+            if (refs.describe(cx.file, lang, t, &.{})) |line| u.append([]const u8, &out, line);
+        }
     }
     return out.items;
 }

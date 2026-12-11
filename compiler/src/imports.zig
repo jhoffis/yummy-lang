@@ -1,8 +1,8 @@
 //! Imports and `priv` (SPEC.md section 4.5).
 //!
-//! `import abc: abc.yum` lets a file use what abc.yum declares through the
+//! `import abc abc.yum` lets a file use what abc.yum declares through the
 //! name: `abc.triangle(5)`, `abc.LETTERS`, `[abc.Point]`, `abc.Loot.coins(3)`,
-//! `$abc.triangle` in prose. `import: abc.yum` (silent) lets the names be used
+//! `$abc.triangle` in prose. `import abc.yum` (silent) lets the names be used
 //! as they are. A `priv` declaration can't be used from another file (E045).
 //!
 //! Each file has its own names, so two files may both declare `LIMIT`. The
@@ -19,14 +19,14 @@ const refs = @import("refs.zig");
 
 /// One import line, with the path resolved against the importing file.
 pub const Alias = struct {
-    /// "" for a silent import (`import: abc.yum`).
+    /// "" for a silent import (`import abc.yum`).
     name: []const u8,
     /// Normalized path of the imported file.
     path: []const u8,
     line: u32,
     col: u32,
     used: bool = false,
-    /// `import: abc.yum`: the file's names are used without a name.
+    /// `import abc.yum`: the file's names are used without a name.
     silent: bool = false,
 };
 
@@ -137,7 +137,7 @@ const Resolver = struct {
         }
         const stem = std.fs.path.stem(dl.path);
         const rel = relative(r.here, dl.path);
-        r.d.err("E044", line, col, u.fmt("`{s}` is declared in {s}, which this file doesn't import: add `import {s}: {s}` at the top and write `{s}.{s}` (or `import: {s}` to use it as `{s}`)", .{ name, dl.path, stem, rel, stem, name, rel, name }));
+        r.d.err("E044", line, col, u.fmt("`{s}` is declared in {s}, which this file doesn't import: add `import {s} {s}` at the top and write `{s}.{s}` (or `import {s}` to use it as `{s}`)", .{ name, dl.path, stem, rel, stem, name, rel, name }));
         return name;
     }
 
@@ -500,7 +500,7 @@ pub fn resolve(file: *ast.File, units: []Unit, d: *ast.Diags) void {
                 if (dl.priv or !u.eql(dl.path, a.path)) continue;
                 const twin = r.find(dl.name, b.path) orelse continue;
                 if (twin.priv or r.find(dl.name, un.path) != null) continue;
-                d.err("E046", a.line, a.col, u.fmt("`{s}` is in both {s} and {s}, and both are imported silently; give one of the imports a name (`import {s}: {s}`) or make one `priv`", .{ dl.name, b.path, a.path, std.fs.path.stem(a.path), relative(un.path, a.path) }));
+                d.err("E046", a.line, a.col, u.fmt("`{s}` is in both {s} and {s}, and both are imported silently; give one of the imports a name (`import {s} {s}`) or make one `priv`", .{ dl.name, b.path, a.path, std.fs.path.stem(a.path), relative(un.path, a.path) }));
                 break;
             }
         };

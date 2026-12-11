@@ -48,6 +48,10 @@ pub fn scan(text: []const u8) []const Ref {
             i += 2; // `$$` is a plain `$`
             continue;
         }
+        if (codeAt(text, i)) |c| {
+            i = c.start + c.len; // `$( code )`: code, not a reference
+            continue;
+        }
         if (i + 1 >= text.len or !u.isIdentStart(text[i + 1])) {
             i += 1; // `$5`, `$ `: just text
             continue;
@@ -67,6 +71,76 @@ pub fn scan(text: []const u8) []const Ref {
     return out.items;
 }
 
+/// One `$( code )` in a text: Yum code inside prose, which the program must
+/// run at that point exactly as written (SPEC.md 5.1e). yumc checks it and the
+/// AI translates it as it is; the prose around it says what else happens.
+pub const Code = struct {
+    /// Offset of the `$`.
+    start: usize,
+    /// Length from the `$` through the closing `)` (to the end of the text
+    /// when it is never closed).
+    len: usize,
+    closed: bool,
+
+    /// The code between the parentheses.
+    pub fn code(c: Code, text: []const u8) []const u8 {
+        const end = if (c.closed) c.start + c.len - 1 else c.start + c.len;
+        return u.trim(text[c.start + 2 .. end]);
+    }
+
+    /// Offset of the code itself in the text.
+    pub fn codeStart(c: Code, text: []const u8) usize {
+        var k = c.start + 2;
+        while (k < text.len and (text[k] == ' ' or text[k] == '\t')) k += 1;
+        return k;
+    }
+};
+
+/// The `$( ... )` that starts at `i`, or null. Parentheses inside it are
+/// counted, except inside its strings.
+fn codeAt(text: []const u8, i: usize) ?Code {
+    if (i + 1 >= text.len or text[i] != '$' or text[i + 1] != '(') return null;
+    var depth: usize = 0;
+    var k = i + 1;
+    var quote: u8 = 0;
+    while (k < text.len) : (k += 1) {
+        const ch = text[k];
+        if (quote != 0) {
+            if (ch == '\\') k += 1 else if (ch == quote) quote = 0;
+            continue;
+        }
+        switch (ch) {
+            '"', '\'' => quote = ch,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if (depth == 0) return .{ .start = i, .len = k + 1 - i, .closed = true };
+            },
+            else => {},
+        }
+    }
+    return .{ .start = i, .len = text.len - i, .closed = false };
+}
+
+/// Every `$( code )` in `text`, in order.
+pub fn scanCode(text: []const u8) []const Code {
+    var out: std.ArrayList(Code) = .empty;
+    var i: usize = 0;
+    while (i < text.len) {
+        if (text[i] == '$' and i + 1 < text.len and text[i + 1] == '$') {
+            i += 2; // `$$(` is a plain `$(`
+            continue;
+        }
+        if (codeAt(text, i)) |c| {
+            u.append(Code, &out, c);
+            i = c.start + c.len;
+            continue;
+        }
+        i += 1;
+    }
+    return out.items;
+}
+
 /// True if the text has a `$` reference or a `$$`.
 pub fn has(text: []const u8) bool {
     return std.mem.indexOfScalar(u8, text, '$') != null;
@@ -78,16 +152,39 @@ pub fn plain(text: []const u8) []const u8 {
     if (!has(text)) return text;
     var s: u.Str = .empty;
     var i: usize = 0;
-    for (scan(text)) |r| {
-        putUnescaped(&s, text[i..r.start]);
-        u.putf(&s, "`{s}`", .{r.written(text)});
-        i = r.start + r.len;
+    for (pieces(text)) |p| {
+        putUnescaped(&s, text[i..p.start]);
+        u.putf(&s, "`{s}`", .{p.shown});
+        i = p.start + p.len;
     }
     putUnescaped(&s, text[i..]);
     return s.items;
 }
 
-fn putUnescaped(s: *u.Str, part: []const u8) void {
+/// A `$name` or a `$( code )`, with what the AI reads for it.
+const Piece = struct { start: usize, len: usize, shown: []const u8 };
+
+/// The references and the code in `text`, in order.
+fn pieces(text: []const u8) []const Piece {
+    var out: std.ArrayList(Piece) = .empty;
+    const rs = scan(text);
+    const cs = scanCode(text);
+    var a: usize = 0;
+    var b: usize = 0;
+    while (a < rs.len or b < cs.len) {
+        if (b >= cs.len or (a < rs.len and rs[a].start < cs[b].start)) {
+            u.append(Piece, &out, .{ .start = rs[a].start, .len = rs[a].len, .shown = rs[a].written(text) });
+            a += 1;
+        } else {
+            u.append(Piece, &out, .{ .start = cs[b].start, .len = cs[b].len, .shown = cs[b].code(text) });
+            b += 1;
+        }
+    }
+    return out.items;
+}
+
+fn putUnescaped(
+s: *u.Str, part: []const u8) void {
     var i: usize = 0;
     while (i < part.len) : (i += 1) {
         if (part[i] == '$' and i + 1 < part.len and part[i + 1] == '$') i += 1;
@@ -100,7 +197,7 @@ fn putUnescaped(s: *u.Str, part: []const u8) void {
 pub fn blank(text: []const u8) []const u8 {
     if (!has(text)) return text;
     const out = u.dupe(text);
-    for (scan(text)) |r| @memset(out[r.start .. r.start + r.len], ' ');
+    for (pieces(text)) |p| @memset(out[p.start .. p.start + p.len], ' ');
     return out;
 }
 
@@ -179,6 +276,7 @@ pub fn walk(file: ast.File, t: Target, path: []const []const u8) Walk {
     for (path, 0..) |name, i| {
         var b = stripCanFail(ty);
         if (b.len > 1 and b[0] == '?') b = b[1..]; // prose may talk about the value inside
+        if (ast.pointee(b)) |p| b = p; // `$p.hp` on a pointer: the field of what it points at
         if (u.eql(b, "?")) return .{ .ty = null }; // a parameter whose type isn't known yet
         if ((b.len > 0 and b[0] == '[') or u.eql(b, "str")) {
             if (u.eql(name, "len")) {
@@ -329,6 +427,26 @@ test "scan, plain and blank" {
     try T.expectEqual(@as(usize, 3), distance("plyer", "player") + distance("kitten", "sitten") + 1);
     try T.expectEqualStrings("player", closest("plyer", &.{ "enemy", "player" }).?);
     try T.expect(closest("xyz", &.{ "enemy", "player" }) == null);
+}
+
+test "$( code ) in prose" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    u.gpa = arena.allocator();
+    const T = std.testing;
+    const text = "fight $foe with $( hit(&me.hp, \")\") ) then $$(not code) $(open";
+    const cs = scanCode(text);
+    try T.expectEqual(@as(usize, 2), cs.len);
+    try T.expectEqualStrings("hit(&me.hp, \")\")", cs[0].code(text));
+    try T.expect(cs[0].closed);
+    try T.expect(!cs[1].closed);
+    try T.expectEqualStrings("open", cs[1].code(text));
+    // names inside the code are not `$` references
+    try T.expectEqual(@as(usize, 1), scan(text).len);
+    try T.expectEqualStrings("fight `foe` with `hit(&me.hp, \")\")` then $(not code) `open`", plain(text));
+    const b = blank(text);
+    try T.expectEqual(text.len, b.len);
+    try T.expect(std.mem.indexOf(u8, b, "hit") == null);
 }
 
 test "walk fields" {

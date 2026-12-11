@@ -60,6 +60,15 @@ pub fn withPreamble(system: []const u8) []const u8 {
     return u.fmt("{s}\n\n{s}", .{ preamble, system });
 }
 
+/// Set when the backend can't run at all (`claude` isn't installed, no API key,
+/// no curl): every later call in this run stops at once instead of trying again.
+pub var unavailable: bool = false;
+
+fn cannotRun() error{BackendFailed} {
+    unavailable = true;
+    return error.BackendFailed;
+}
+
 pub const Request = struct {
     model: []const u8,
     effort: []const u8,
@@ -70,6 +79,7 @@ pub const Request = struct {
 };
 
 pub fn generate(cfg: Config, request: Request) ![]const u8 {
+    if (unavailable) return error.BackendFailed;
     var req = request;
     req.system = withPreamble(request.system);
     try u.mkdirp(work_dir);
@@ -135,9 +145,14 @@ fn claudeCli(req: Request, usage: *Usage) ![]const u8 {
         prompt_path,
     }) catch |e| {
         u.print("{s} could not start `claude`: {s}. Is Claude Code installed and on PATH?\n", .{ u.red("error:"), @errorName(e) });
-        return error.BackendFailed;
+        return cannotRun();
     };
     const v = std.json.parseFromSliceLeaky(std.json.Value, u.gpa, r.stdout, .{}) catch {
+        // no output at all: `claude` never ran (not installed, not on PATH)
+        if (u.trim(r.stdout).len == 0) {
+            u.print("{s} could not run `claude`. Is Claude Code installed and on PATH?\n{s}\n", .{ u.red("error:"), u.trim(r.stderr) });
+            return cannotRun();
+        }
         u.print("{s} `claude -p` failed:\n{s}{s}\n", .{ u.red("error:"), r.stderr, r.stdout });
         return error.BackendFailed;
     };
@@ -189,7 +204,7 @@ pub fn price(model: []const u8) ?[2]f64 {
 }
 
 fn api(req: Request, usage: *Usage) ![]const u8 {
-    const e = env orelse return error.BackendFailed;
+    const e = env orelse return cannotRun();
     var auth_header: []const u8 = undefined;
     if (e.get("ANTHROPIC_API_KEY")) |key| {
         auth_header = u.fmt("x-api-key: {s}", .{key});
@@ -198,7 +213,7 @@ fn api(req: Request, usage: *Usage) ![]const u8 {
     } else {
         u.print("{s} backend = api needs credentials: run `ant auth login`, or set ANTHROPIC_API_KEY.\n" ++
             "       Or use `backend = claude-cli` in .yumconfig to go through Claude Code.\n", .{u.red("error:")});
-        return error.BackendFailed;
+        return cannotRun();
     }
 
     const body: ApiBody = .{
@@ -220,7 +235,7 @@ fn api(req: Request, usage: *Usage) ![]const u8 {
         "--data-binary",                         "@" ++ body_path,
     }) catch |err| {
         u.print("{s} could not run curl: {s}\n", .{ u.red("error:"), @errorName(err) });
-        return error.BackendFailed;
+        return cannotRun();
     };
     if (!r.ok) {
         u.print("{s} curl failed:\n{s}\n", .{ u.red("error:"), r.stderr });

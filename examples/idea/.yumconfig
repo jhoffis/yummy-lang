@@ -1,6 +1,6 @@
 # Yum project config (see SPEC.md section 9)
 target  = zig             # default when omitted
-main    = examples/idea.yum
+main    = idea.yum
 deps    = glfw, gl        # system libraries the | lines are allowed to use
 backend = claude-cli      # or: api (needs ANTHROPIC_API_KEY)
 model   = claude-sonnet-5-5

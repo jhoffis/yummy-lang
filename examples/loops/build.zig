@@ -3,7 +3,10 @@ const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
-    const optimize = b.standardOptimizeOption(.{});
+    // optimized, with Zig's safety checks kept (`zig build -Doptimize=Debug` for a debugger)
+    // (newer Zig names the modes `.safe`, ...; older ones `.ReleaseSafe`, ...)
+    const safe: std.builtin.OptimizeMode = if (@hasField(std.builtin.OptimizeMode, "safe")) .safe else .ReleaseSafe;
+    const optimize = b.option(std.builtin.OptimizeMode, "optimize", "Debug, ReleaseSafe, ReleaseFast or ReleaseSmall (default ReleaseSafe)") orelse safe;
     const mod = b.createModule(.{
         .root_source_file = b.path("gen/main.zig"),
         .target = target,

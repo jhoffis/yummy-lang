@@ -24,8 +24,7 @@ See [SPEC.md](SPEC.md) for the language and [examples](examples/README.md) for s
 The compiler, `yumc`, lives in [compiler](compiler) and needs only Zig:
 
 ```sh
-cd compiler
-zig build            # zig-out/bin/yumc
+zig build            # compiler/zig-out/bin/yumc (works from the repo root or from compiler/)
 zig build test       # yumc's unit tests
 ```
 

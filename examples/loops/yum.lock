@@ -46,10 +46,10 @@
     },
     {
       "name": "main",
-      "hash": "ece6b27515c104c5",
-      "gen_hash": "aedbb868f321a20c",
-      "canon": "main() {1\nfizzbuzz(15)\nps := primes(30)\nprint(\"primes below 30:\", len(ps), \"of them, the last is\", ps[len(ps) - 1])\n[int] nums = [3, 8, 1, 9, 4]\nappend(nums, 7)\nfor i in len(nums) {2\nnums[i] = nums[i] * 10\n}2\nprint(\"sum of odd primes below 30:\", sum_odd(ps))\nprint(\"nums[0] after scaling:\", nums[0])\nprint(\"countdown from 10 takes\", countdown(10), \"ticks\")\nprint(\"low 4 bits of 181:\", low_bits(181, 4), \"\\t6 ^ 3 =\", 6 ^ 3, \"\\t1 << 10 =\", 1 << 10)\nprint(\"min, max, abs:\", min(3, 8), max(3, 8), abs(3 - 8))\nassert(len(nums) == 6 && !(nums[0] < 0 || nums[0] > 100))\n}1\n",
-      "gen_canon": "main() {1\nfizzbuzz(15)\nps := primes(30)\nprint(\"primes below 30:\", len(ps), \"of them, the last is\", ps[len(ps) - 1])\n[int] nums = [3, 8, 1, 9, 4]\nappend(nums, 7)\nfor i in len(nums) {2\nnums[i] = nums[i] * 10\n}2\nprint(\"sum of odd primes below 30:\", sum_odd(ps))\nprint(\"nums[0] after scaling:\", nums[0])\nprint(\"countdown from 10 takes\", countdown(10), \"ticks\")\nprint(\"low 4 bits of 181:\", low_bits(181, 4), \"\\t6 ^ 3 =\", 6 ^ 3, \"\\t1 << 10 =\", 1 << 10)\nprint(\"min, max, abs:\", min(3, 8), max(3, 8), abs(3 - 8))\nassert(len(nums) == 6 && !(nums[0] < 0 || nums[0] > 100))\n}1\n",
+      "hash": "6a4bc0588f09fa99",
+      "gen_hash": "e1b2f51d87acf667",
+      "canon": "main() {1\nfizzbuzz(15)\nps := primes(30)\nprint(\"primes below 30:\", len(ps), \"of them, the last is\", ps[len(ps) - 1])\n[int] nums = [3, 8, 1, 9, 4]\nappend(nums, 7)\nfor i in len(nums) {2\nnums[i] = nums[i] * 10\n}2\nprint(\"sum of odd primes below 30:\", sum_odd(ps))\nprint(\"nums[0] after scaling:\", nums[0])\nprint(\"countdown from 10 takes\", countdown(10), \"ticks\")\nprint(\"low 4 bits of 181:\", low_bits(181, 4), \"\\t6 xor 3 =\", 6 xor 3, \"\\t1 << 10 =\", 1 << 10)\nprint(\"min, max, abs:\", min(3, 8), max(3, 8), abs(3 - 8))\nassert(len(nums) == 6 && !(nums[0] < 0 || nums[0] > 100))\n}1\n",
+      "gen_canon": "main() {1\nfizzbuzz(15)\nps := primes(30)\nprint(\"primes below 30:\", len(ps), \"of them, the last is\", ps[len(ps) - 1])\n[int] nums = [3, 8, 1, 9, 4]\nappend(nums, 7)\nfor i in len(nums) {2\nnums[i] = nums[i] * 10\n}2\nprint(\"sum of odd primes below 30:\", sum_odd(ps))\nprint(\"nums[0] after scaling:\", nums[0])\nprint(\"countdown from 10 takes\", countdown(10), \"ticks\")\nprint(\"low 4 bits of 181:\", low_bits(181, 4), \"\\t6 xor 3 =\", 6 xor 3, \"\\t1 << 10 =\", 1 << 10)\nprint(\"min, max, abs:\", min(3, 8), max(3, 8), abs(3 - 8))\nassert(len(nums) == 6 && !(nums[0] < 0 || nums[0] > 100))\n}1\n",
       "gen_ctx": "655325c8dcff9eea"
     }
   ]

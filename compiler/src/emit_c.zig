@@ -125,12 +125,18 @@ fn isOp(op: []const u8, comptime ops: []const []const u8) bool {
 fn mangle(t: []const u8) []const u8 {
     const b = baseType(t);
     if (elemOf(b)) |e| return u.fmt("list_{s}", .{mangle(e)});
+    if (ast.pointee(b)) |p| return u.fmt("ptr_{s}", .{mangle(p)});
     if (isOpt(b)) return u.fmt("opt_{s}", .{mangle(b[1..])});
     return b;
 }
 
 pub fn cType(file: ast.File, t: []const u8) []const u8 {
     const b = baseType(t);
+    // `*T` is `T *`
+    if (ast.pointee(b)) |p| {
+        const inner = cType(file, p);
+        return if (u.endsWith(inner, "*")) u.fmt("{s}*", .{inner}) else u.fmt("{s} *", .{inner});
+    }
     if (isList(b) or isOpt(b)) return u.fmt("yum_{s}", .{mangle(b)});
     if (u.eql(b, "int")) return "int64_t";
     if (u.eql(b, "float")) return "double";
@@ -162,6 +168,7 @@ fn decl(ty: []const u8, name: []const u8) []const u8 {
 /// ones inside it).
 fn use(t: []const u8) void {
     const b = baseType(t);
+    if (ast.pointee(b)) |p| return use(p);
     if (!isList(b) and !isOpt(b)) return;
     use(if (elemOf(b)) |e| e else b[1..]);
     for (used_types.items) |o| if (u.eql(o, b)) return;
@@ -424,6 +431,7 @@ pub const Cx = struct {
             .null_lit => return "{0}",
             .ident => {
                 if (cx.z.lookup(e.text) == null) if (cx.z.isParam(e.text) != null) return u.fmt("{s}{s}", .{ cx.z.param_prefix, ident(e.text) });
+                if (cx.z.isMathConst(e.text)) return if (u.eql(e.text, "pi")) "3.14159265358979323846264338327950288" else "6.28318530717958647692528676655900577";
                 return ident(e.text);
             },
             .field => {
@@ -432,7 +440,15 @@ pub const Cx = struct {
                     if (td.kind == .@"union") return u.fmt("({s}){{ .tag = {s}_{s} }}", .{ td.name, td.name, e.op });
                     return u.fmt("{s}_{s}", .{ td.name, e.op });
                 };
-                const bt = baseType(cx.typeOf(base));
+                const whole = baseType(cx.typeOf(base));
+                // `p.hp` on a pointer: `p->hp` (`(*p)->hp` when it points at an object)
+                if (ast.pointee(whole)) |pt| {
+                    const through = if (ast.isClass(pt)) u.fmt("(*{s})", .{cx.expr(base)}) else cx.expr(base);
+                    if (u.eql(e.op, "len") and isList(pt)) return u.fmt("{s}->len", .{through});
+                    if (u.eql(e.op, "len") and u.eql(pt, "str")) return u.fmt("(int64_t)strlen(*{s})", .{cx.expr(base)});
+                    return u.fmt("{s}->{s}", .{ through, ident(e.op) });
+                }
+                const bt = whole;
                 if (u.eql(e.op, "len") and isList(bt)) return u.fmt("({s}).len", .{cx.expr(base)});
                 if (u.eql(e.op, "len") and u.eql(bt, "str")) return u.fmt("(int64_t)strlen({s})", .{cx.expr(base)});
                 // an object is a pointer
@@ -458,6 +474,8 @@ pub const Cx = struct {
             .call => return cx.call(e.call.?.*),
             .unary => {
                 const z = cx.expr(e.lhs.?.*);
+                if (u.eql(e.op, "&")) return u.fmt("&{s}", .{z});
+                if (u.eql(e.op, "*")) return u.fmt("(*{s})", .{z});
                 return if (u.eql(e.op, "not")) u.fmt("!({s})", .{z}) else u.fmt("-({s})", .{z});
             },
             .binary => {
@@ -507,6 +525,10 @@ pub const Cx = struct {
                     return u.fmt("(strcmp({s}, {s}) {s} 0)", .{ cx.expr(le), cx.expr(re), op });
                 }
                 // C doesn't say which side runs first; Yum runs the left one first
+                if (u.eql(op, "^")) {
+                    if (isFloat(cx.typeOf(le)) or isFloat(cx.typeOf(re))) return u.fmt("pow((double)({s}), (double)({s}))", .{ cx.expr(le), cx.expr(re) });
+                    return u.fmt("(({s})yum_powi({s}, {s}, {s}))", .{ cx.ct(lt), cx.expr(le), cx.expr(re), cx.where() });
+                }
                 var l = cx.expr(le);
                 if (impure(cx.z.file, re) and !isLiteral(le) and cx.on_fail.len > 0) l = cx.temp(l, lt);
                 var r = cx.expr(re);
@@ -530,7 +552,7 @@ pub const Cx = struct {
                     const m = cx.z.meetOp(op, le, re);
                     if (!u.eql(m, "u64")) return u.fmt("(({s})yum_{s}({s}, {s}, {s}))", .{ cx.ct(m), if (u.eql(op, "/")) "div" else "rem", l, r, cx.where() });
                 }
-                return u.fmt("({s} {s} {s})", .{ l, op, r });
+                return u.fmt("({s} {s} {s})", .{ l, if (u.eql(op, "xor")) "^" else op, r });
             },
         }
     }
@@ -563,8 +585,22 @@ pub const Cx = struct {
         return u.fmt("printf(\"{s}\\n\"{s})", .{ fmt_s.items, args.items });
     }
 
+    /// `rand(...)` and `n!` (`factorial(n)`), through the prelude's helpers.
+    fn mathCall(cx: *Cx, c: ast.Call) []const u8 {
+        if (u.eql(c.name, "factorial")) return u.fmt("(({s})yum_factorial({s}, {s}))", .{ cx.ct(baseType(cx.typeOf(c.args[0]))), cx.expr(c.args[0]), cx.where() });
+        if (c.args.len == 0) return "yum_rand_unit()";
+        if (isFloat(cx.typeOf(c.args[0])) or (c.args.len == 2 and isFloat(cx.typeOf(c.args[1])))) {
+            if (c.args.len == 1) return u.fmt("(yum_rand_unit() * (double)({s}))", .{cx.expr(c.args[0])});
+            return u.fmt("yum_rand_between_f((double)({s}), (double)({s}))", .{ cx.expr(c.args[0]), cx.expr(c.args[1]) });
+        }
+        const t = cx.ct(baseType(cx.typeOf(c.args[0])));
+        if (c.args.len == 1) return u.fmt("(({s})yum_rand_below({s}, {s}))", .{ t, cx.expr(c.args[0]), cx.where() });
+        return u.fmt("(({s})yum_rand_between({s}, {s}, {s}))", .{ t, cx.expr(c.args[0]), cx.expr(c.args[1]), cx.where() });
+    }
+
     fn builtin(cx: *Cx, c: ast.Call) ?[]const u8 {
         const name = c.name;
+        if (u.eql(name, "rand") or u.eql(name, "factorial")) return cx.mathCall(c);
         if (c.args.len == 2) {
             if (u.eql(name, "append")) {
                 const el = elemOf(cx.typeOf(c.args[0]));
@@ -585,6 +621,10 @@ pub const Cx = struct {
         if (u.eql(name, "int") or ast.isSizedInt(name)) return u.fmt("({s})({s})", .{ cx.ct(name), a });
         if (u.eql(name, "len")) return if (isList(at)) u.fmt("({s}).len", .{a}) else u.fmt("(int64_t)strlen({s})", .{a});
         if (u.eql(name, "abs")) return if (isFloat(at)) u.fmt("fabs({s})", .{a}) else u.fmt("({s})yum_abs_i({s})", .{ cx.ct(at), a });
+        if (ast.isMathFn(name)) {
+            if (u.eql(name, "floor") or u.eql(name, "ceil") or u.eql(name, "round")) return u.fmt("((int64_t){s}((double)({s})))", .{ name, a });
+            return u.fmt("{s}((double)({s}))", .{ if (u.eql(name, "ln")) "log" else name, a });
+        }
         if (u.eql(name, "assert")) return u.fmt("if (!({s})) yum_panic({s} \"assert failed: {s}\")", .{ a, cx.where(), emit.escape(arg.text) });
         if (u.eql(name, "free") or u.eql(name, "destroy")) {
             // the functions are generated in the `types` section (MemOut)
@@ -1523,6 +1563,16 @@ const runtime =
     \\static inline const char *yum_text(const char *yum_p) { return yum_p ? yum_p : ""; }
     \\/* append(list, value): the list grows by doubling and is never freed */
     \\#define YUM_PUSH(yum_list, ...) do { __typeof__(*(yum_list).items) yum_pv = (__VA_ARGS__); if ((yum_list).len == (yum_list).cap) { (yum_list).cap = (yum_list).cap ? (yum_list).cap * 2 : 8; (yum_list).items = yum_grow((yum_list).items, (size_t)(yum_list).cap * sizeof *(yum_list).items); } (yum_list).items[(yum_list).len++] = yum_pv; } while (0)
+    \\static inline void yum_math_fail(const char *yum_where, const char *yum_msg) { fflush(stdout); fprintf(stderr, "%s%s\n", yum_where, yum_msg); yum_report(yum_where, yum_msg); abort(); }
+    \\static uint64_t yum_rng_s = 0;
+    \\static inline uint64_t yum_rng_next(void) { if (yum_rng_s == 0) { struct timespec yum_ts; timespec_get(&yum_ts, TIME_UTC); yum_rng_s = ((uint64_t)yum_ts.tv_sec * 1000000007ULL) ^ (uint64_t)yum_ts.tv_nsec ^ ((uint64_t)(uintptr_t)&yum_ts << 16) ^ (uint64_t)clock(); } uint64_t yum_z = (yum_rng_s += 0x9E3779B97F4A7C15ULL); yum_z = (yum_z ^ (yum_z >> 30)) * 0xBF58476D1CE4E5B9ULL; yum_z = (yum_z ^ (yum_z >> 27)) * 0x94D049BB133111EBULL; return yum_z ^ (yum_z >> 31); }
+    \\static inline double yum_rand_unit(void) { return (double)(yum_rng_next() >> 11) * (1.0 / 9007199254740992.0); }
+    \\static inline uint64_t yum_rand_u(uint64_t yum_n) { uint64_t yum_lim = UINT64_MAX - UINT64_MAX % yum_n; uint64_t yum_r; do yum_r = yum_rng_next(); while (yum_r >= yum_lim); return yum_r % yum_n; }
+    \\static inline int64_t yum_rand_below(int64_t yum_n, const char *yum_where) { if (yum_n <= 0) yum_math_fail(yum_where, "rand(n) needs n > 0"); return (int64_t)yum_rand_u((uint64_t)yum_n); }
+    \\static inline int64_t yum_rand_between(int64_t yum_a, int64_t yum_b, const char *yum_where) { if (yum_b < yum_a) yum_math_fail(yum_where, "rand(a, b) needs a <= b"); uint64_t yum_span = (uint64_t)yum_b - (uint64_t)yum_a; return (int64_t)((uint64_t)yum_a + (yum_span == UINT64_MAX ? yum_rng_next() : yum_rand_u(yum_span + 1))); }
+    \\static inline double yum_rand_between_f(double yum_a, double yum_b) { return yum_a + (yum_b - yum_a) * yum_rand_unit(); }
+    \\static inline int64_t yum_factorial(int64_t yum_n, const char *yum_where) { if (yum_n < 0) yum_math_fail(yum_where, "n! needs n >= 0"); int64_t yum_r = 1; for (int64_t yum_i = 2; yum_i <= yum_n; yum_i++) if (__builtin_mul_overflow(yum_r, yum_i, &yum_r)) yum_math_fail(yum_where, "n! is too large for an integer"); return yum_r; }
+    \\static inline int64_t yum_powi(int64_t yum_b, int64_t yum_e, const char *yum_where) { if (yum_e < 0 && yum_b != 1 && yum_b != -1) { fflush(stdout); fprintf(stderr, "%s%s\n", yum_where, "an integer to a negative power is a fraction (use a float)"); yum_report(yum_where, "an integer to a negative power is a fraction"); abort(); } if (yum_b == 1) return 1; if (yum_b == -1) return (yum_e & 1) ? -1 : 1; int64_t yum_r = 1; while (yum_e > 0) { if ((yum_e & 1) && __builtin_mul_overflow(yum_r, yum_b, &yum_r)) { fflush(stdout); fprintf(stderr, "%s%s\n", yum_where, "a power is too large for an integer"); yum_report(yum_where, "a power is too large for an integer"); abort(); } yum_e >>= 1; if (yum_e > 0 && __builtin_mul_overflow(yum_b, yum_b, &yum_b)) { fflush(stdout); fprintf(stderr, "%s%s\n", yum_where, "a power is too large for an integer"); yum_report(yum_where, "a power is too large for an integer"); abort(); } } return yum_r; }
     \\static inline int64_t yum_at(int64_t yum_i, int64_t yum_len, const char *yum_where) { if (yum_i < 0 || yum_i >= yum_len) { char yum_m[96]; snprintf(yum_m, sizeof yum_m, "index %lld is outside a list of %lld", (long long)yum_i, (long long)yum_len); fflush(stdout); fprintf(stderr, "%s%s\n", yum_where, yum_m); yum_report(yum_where, yum_m); abort(); } return yum_i; }
     \\/* the list builtins: remove, insert, pop, reverse, sort, contains, find */
     \\#define YUM_REMOVE(yum_list, yum_where, yum_index) do { int64_t yum_ri = yum_at((yum_index), (yum_list).len, yum_where); memmove(&(yum_list).items[yum_ri], &(yum_list).items[yum_ri + 1], (size_t)((yum_list).len - yum_ri - 1) * sizeof *(yum_list).items); (yum_list).len--; } while (0)

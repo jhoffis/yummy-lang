@@ -1,5 +1,5 @@
 // Imports may form cycles: every file is loaded once.
-import m: ../mathx.yum
+import m ../mathx.yum
 
 struct Rect { int w, int h }
 
