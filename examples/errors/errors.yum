@@ -29,7 +29,7 @@ Car faster(Car c, int amount) {
 }
 
 u32 total(u8 small, u32 big) {
-    <- small + big;                        // E014: two specific integer types don't mix
+    <- small + big;                        // W123: u8 and u32 mix as u32 (narrowed only when provably safe)
 }
 
 scale(factor) {                        // E033: which type is `factor`? the calls disagree
@@ -38,7 +38,7 @@ scale(factor) {                        // E033: which type is `factor`? the call
 
 main {
     | draw a 2D map                    // E018: contradicts `~ style 3D`
-    car := Car{ speed: 1.0, colour: Light.red };   // E021: no field `colour`, and `light` is missing
+    car := Car{ speed: 1.0, colour: Light.red };   // E021: no field `colour` (a missing field starts at zero)
     limit :: 3;
     limit = 4;                          // E024: `limit` is a constant
     describe(car.light);                // E012: the returned str is ignored
@@ -53,7 +53,7 @@ main {
     print(limit orelse 1);              // E038: `limit` isn't a ?T, so it can't be null
     nothing := null;                    // E039: null of what? write `?int nothing = null`
     print(found orelse 0, nothing);
-    for i in 0..3 {                    // E013: `i` is never used; write `for 3 {`
+    for i in 0..3 {                    // W121: `i` is never used
         print("again");
     }
 }

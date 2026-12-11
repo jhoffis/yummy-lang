@@ -394,6 +394,7 @@ const Resolver = struct {
             .bind => |b| r.local(b.name, b.line, b.col),
             .@"for" => |f| {
                 r.local(f.name, f.line, f.col);
+                if (f.index) |ix| r.local(ix, f.line, f.col);
                 r.collect(f.body);
             },
             .@"while" => |w| {

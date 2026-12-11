@@ -8,6 +8,7 @@ const u = @import("util.zig");
 const ast = @import("ast.zig");
 const canon = @import("canon.zig");
 const spell = @import("spell.zig");
+const reach = @import("reach.zig");
 const logic = @import("logic.zig");
 const refs = @import("refs.zig");
 const Config = @import("config.zig").Config;
@@ -28,6 +29,8 @@ const Local = struct {
     is_loop: bool = false,
     /// The value of `if name := maybe {`.
     is_some: bool = false,
+    /// Its value was computed from `self`: using it is what uses `self`.
+    feeds_self: bool = false,
 };
 
 /// What one call says about the type of a parameter written without one.
@@ -40,6 +43,11 @@ const Vote = struct {
     clash: ?[]const u8 = null,
     clash_line: u32 = 0,
 };
+
+/// `Vote.idx` of what a `<- value;` says about a return type written `?`, and
+/// of a `<- null;` there (the type is then `?T`).
+const ret_idx = std.math.maxInt(usize);
+const ret_null_idx = ret_idx - 1;
 
 const Infer = struct {
     votes: std.ArrayList(Vote) = .empty,
@@ -83,6 +91,15 @@ const Checker = struct {
     in_law: bool = false,
     /// `defer` blocks around the current statement: they can't leave anything.
     in_defer: u32 = 0,
+    /// Blocks around the current statement whose rest never runs (after `<-`,
+    /// `X`, `U` or a `never` call): a use of `self` there doesn't count.
+    dead: u32 = 0,
+    /// While a value is being kept in a local (or thrown away), a use of
+    /// `self` in it is held back: it counts only once that local is used.
+    capturing: u32 = 0,
+    captured_self: bool = false,
+    /// The method used `self` only where it has no effect (E013's wording).
+    self_wasted: bool = false,
 
     fn lookup(c: *Checker, name: []const u8) ?*Local {
         var i = c.scope.items.len;
@@ -101,7 +118,12 @@ const Checker = struct {
     /// Mark a name as used; false if it doesn't exist.
     fn use(c: *Checker, name: []const u8) bool {
         if (c.lookup(name)) |l| {
+            if (l.is_param and c.in_fn and c.f.method != null and u.eql(l.name, "self")) {
+                c.useSelf();
+                return true;
+            }
             l.used = true;
+            if (l.feeds_self) c.useSelf();
             return true;
         }
         if (c.letIndex(name)) |i| {
@@ -111,30 +133,61 @@ const Checker = struct {
         return false;
     }
 
+    /// A use of `self` that has an effect: in code that runs, and not only in
+    /// a value that is thrown away or kept in a local nobody uses.
+    fn useSelf(c: *Checker) void {
+        if (c.dead > 0) {
+            c.self_wasted = true;
+            return;
+        }
+        if (c.capturing > 0) {
+            c.captured_self = true;
+            return;
+        }
+        if (c.lookup("self")) |s| s.used = true;
+    }
+
+    /// Check `e`, holding back what it does with `self` (see `capturing`):
+    /// true if it used `self`. A call may change the object, so a value with
+    /// a call in it uses `self` for real.
+    const Captured = struct { ty: ?[]const u8, used_self: bool };
+    fn captureSelf(c: *Checker, e: ast.Expr, line: u32, col: u32) Captured {
+        if (!c.in_fn or c.f.method == null or hasCall(e)) return .{ .ty = exprType(c, e, line, col), .used_self = false };
+        const saved = c.captured_self;
+        c.captured_self = false;
+        c.capturing += 1;
+        const t = exprType(c, e, line, col);
+        c.capturing -= 1;
+        const used = c.captured_self;
+        c.captured_self = saved;
+        if (used and c.capturing == 0) c.self_wasted = true;
+        return .{ .ty = t, .used_self = used };
+    }
+
     /// Prose and raw code count as using any name they mention as a word.
     fn useWords(c: *Checker, text: []const u8) void {
         for (c.scope.items) |*l| {
-            if (containsWord(text, l.name)) l.used = true;
+            if (!containsWord(text, l.name)) continue;
+            l.used = true;
+            if (l.feeds_self) c.useSelf();
         }
         for (c.file.lets, 0..) |l, i| {
             if (containsWord(text, l.name)) c.lets_used[i] = true;
         }
     }
 
-    /// Drop locals declared after `mark`, reporting the unused ones (E013).
+    /// Drop locals declared after `mark`, noting the unused ones (W121, W122:
+    /// only warnings; the program still compiles).
     fn popScope(c: *Checker, mark: usize) void {
         for (c.scope.items[mark..]) |l| {
             if (l.used) continue;
             if (l.is_param and c.f.method != null and u.eql(l.name, "self")) {
-                c.d.err("E013", l.line, l.col, u.fmt("the method `{s}` never uses `self` (the `{s}` it is called on); a method works on its object, so make this a function outside the class", .{ c.f.method.?, c.f.params[0].ty }));
+                const how = if (c.self_wasted) "doesn't really use" else "never uses";
+                c.d.warn("W122", l.line, l.col, u.fmt("the method `{s}` {s} its `{s}`; it could be a plain function", .{ c.f.method.?, how, c.f.params[0].ty }));
             } else if (l.is_param) {
-                c.d.err("E013", l.line, l.col, u.fmt("parameter `{s}` of `{s}` is never used; use it, or discard it with `_ = {s}`", .{ l.name, c.f.name, l.name }));
-            } else if (l.is_loop) {
-                c.d.err("E013", l.line, l.col, u.fmt("loop variable `{s}` is never used; write `for n {{` if you only need the repetition", .{l.name}));
-            } else if (l.is_some) {
-                c.d.err("E013", l.line, l.col, u.fmt("`{s}` is never used; if you only ask whether there is a value, write `if ... != null {{`", .{l.name}));
+                c.d.warn("W121", l.line, l.col, u.fmt("parameter `{s}` of `{s}` is never used", .{ l.name, shownName(c.f.*) }));
             } else {
-                c.d.err("E013", l.line, l.col, u.fmt("`{s}` is declared but never used; use it, or write `_ = ...` to discard the value", .{l.name}));
+                c.d.warn("W121", l.line, l.col, u.fmt("`{s}` is never used", .{l.name}));
             }
         }
         c.scope.shrinkRetainingCapacity(mark);
@@ -185,6 +238,13 @@ pub fn resolve(file: ast.File, cfg: Config, d: *ast.Diags) void {
                 k.ty = "?";
             } else k.ty = t.?;
         }
+        // `x := 2`: a parameter without a type has the type of its default
+        for (file.fns) |f| for (f.params) |*p| if (p.inferred) if (p.default) |dv| {
+            const t = exprType(&c, dv, p.line, p.col) orelse continue;
+            if (u.eql(t, "[]") or u.eql(t, "null") or u.eql(t, "void") or u.eql(t, "never")) continue;
+            p.ty = t;
+            p.inferred = false;
+        };
     }
 
     // `main(args)`: nothing calls main, so its parameter can't be taken from a call.
@@ -196,9 +256,12 @@ pub fn resolve(file: ast.File, cfg: Config, d: *ast.Diags) void {
     };
 
     var open = false;
-    for (file.fns) |f| for (f.params) |p| {
-        if (p.inferred) open = true;
-    };
+    for (file.fns) |f| {
+        for (f.params) |p| if (p.inferred) {
+            open = true;
+        };
+        if (inferredReturn(f)) open = true;
+    }
     if (!open) return;
 
     var last: Infer = .{};
@@ -215,6 +278,14 @@ pub fn resolve(file: ast.File, cfg: Config, d: *ast.Diags) void {
                 changed = true;
             };
         };
+        // `? name(...)`: the type of the values it returns
+        for (file.fns) |*f| if (inferredReturn(f.*)) {
+            if (inf.find(f.name, ret_idx)) |v| if (v.clash == null) {
+                const may_be_null = inf.find(f.name, ret_null_idx) != null and v.ty[0] != '?';
+                f.ret_type = if (may_be_null) u.fmt("?{s}", .{v.ty}) else v.ty;
+                changed = true;
+            };
+        };
         last = inf;
         if (!changed) break;
     }
@@ -226,6 +297,39 @@ pub fn resolve(file: ast.File, cfg: Config, d: *ast.Diags) void {
         };
         d.err("E033", p.line, p.col, u.fmt("can't tell the type of parameter `{s}` of `{s}`: {s}. Write the type: `Type {s}`", .{ p.name, f.name, why, p.name }));
     };
+    for (file.fns) |*f| if (inferredReturn(f.*)) {
+        // nothing is returned: the function returns nothing
+        if (!returnsSomething(f.body)) {
+            f.ret_type = null;
+            continue;
+        }
+        var why: []const u8 = "no `<- value;` in it has a type that is known";
+        if (last.find(f.name, ret_idx)) |v| if (v.clash) |other| {
+            why = u.fmt("it returns `{s}` on {s} but `{s}` on {s}", .{ v.ty, ast.at(v.line), other, ast.at(v.clash_line) });
+        };
+        d.err("E033", f.line, f.col, u.fmt("can't tell what `{s}` returns: {s}. Write the type: `Type {s}(...)`", .{ shownName(f.*), why, f.method orelse f.name }));
+    };
+}
+
+/// `? name(...) {`: the return type is taken from the values it returns.
+fn inferredReturn(f: ast.Fn) bool {
+    const t = f.ret_type orelse return false;
+    return u.eql(t, "?");
+}
+
+/// Does some `<- value;` in these statements (or the blocks in them) return a value?
+fn returnsSomething(stmts: []const ast.Stmt) bool {
+    for (stmts) |s| switch (s) {
+        .ret => |r| if (r.value != null) return true,
+        .@"while" => |w| if (returnsSomething(w.body)) return true,
+        .@"for" => |f| if (returnsSomething(f.body)) return true,
+        .intent => |it| if (returnsSomething(it.children)) return true,
+        .@"defer" => |d| if (returnsSomething(d.body)) return true,
+        .@"if" => |f| if (returnsSomething(f.then) or (f.else_body != null and returnsSomething(f.else_body.?))) return true,
+        .match => |m| for (m.cases) |c| if (returnsSomething(c.body)) return true,
+        else => {},
+    };
+    return false;
 }
 
 fn run(file: ast.File, cfg: Config, d: *ast.Diags, infer: ?*Infer) void {
@@ -246,8 +350,17 @@ fn run(file: ast.File, cfg: Config, d: *ast.Diags, infer: ?*Infer) void {
             }
             if (file.findLet(p.name) != null) d.err("E007", p.line, p.col, u.fmt("parameter `{s}` of `{s}` has the same name as a global", .{ p.name, f.name }));
             if (!p.inferred) _ = checkType(&c, p.ty, p.line, p.col);
+            if (p.default) |dv| {
+                if (!isConstant(&c, dv)) {
+                    d.err("E026", p.line, p.col, u.fmt("the default of parameter `{s}` of `{s}` must be a constant (computable while compiling, no calls)", .{ p.name, shownName(f) }));
+                } else if (!u.eql(p.ty, "?")) if (exprType(&c, dv, p.line, p.col)) |got| if (!fits(p.ty, got, dv)) {
+                    d.err("E014", p.line, p.col, u.fmt("parameter `{s}` of `{s}` is `{s}`, but its default `{s}` is `{s}`{s}", .{ p.name, shownName(f), p.ty, dv.text, got, mismatchHint(p.ty, got) }));
+                };
+            }
         }
-        if (f.ret_type) |rt| _ = checkType(&c, rt, f.line, f.col);
+        if (f.ret_type) |rt| if (!u.eql(rt, "?")) {
+            _ = checkType(&c, rt, f.line, f.col);
+        };
     }
     for (file.lets, 0..) |l, i| {
         for (file.lets[0..i]) |m| {
@@ -261,6 +374,14 @@ fn run(file: ast.File, cfg: Config, d: *ast.Diags, infer: ?*Infer) void {
     for (file.attrs) |a| {
         if (a.value.len == 0) d.warn("W106", a.line, a.col, u.fmt("attribute `~ {s}` has no value", .{a.key}));
         checkSpelling(&c, a.value, a.line, a.col + @as(u32, @intCast(3 + a.key.len)));
+        // a mood shapes what the AI writes after it in the file (`|`, `@`, `§`): there must be some
+        const end: u32 = if (ast.sourceOf(a.line)) |s| s.base + s.count else std.math.maxInt(u32);
+        var after = false;
+        for (file.fns) |f| after = after or (f.line > a.line and f.line <= end and ast.hasAiLine(f.body));
+        for (file.types) |t| after = after or (t.line > a.line and t.line <= end and t.desc != null);
+        for (file.fills) |fl| after = after or (fl.line > a.line and fl.line <= end);
+        for (ast.filled_lines.items) |fl| after = after or (fl > a.line and fl <= end);
+        if (!after) d.err("E053", a.line, a.col, u.fmt("`~ {s} {s}` sets the mood of what the AI writes after it in the file, but no `|`, `@` or `§` line comes after it: move it above one", .{ a.key, a.value }));
     }
 
     var has_main = false;
@@ -276,20 +397,29 @@ fn run(file: ast.File, cfg: Config, d: *ast.Diags, infer: ?*Infer) void {
         }
         c.f = f;
         c.has_value_return = false;
+        c.self_wasted = false;
         for (f.params) |p| {
             // a parameter whose type isn't known yet has no type: nothing is checked against it
-            u.append(Local, &c.scope, .{ .name = p.name, .ty = if (u.eql(p.ty, "?")) null else p.ty, .line = p.line, .col = p.col, .is_param = true });
+            // a parameter is the function's own copy, unless it is written `int x::`
+            u.append(Local, &c.scope, .{ .name = p.name, .ty = if (u.eql(p.ty, "?")) null else p.ty, .line = p.line, .col = p.col, .is_param = true, .mutable = !p.is_const, .is_const = p.is_const });
         }
         checkBlock(&c, f.body);
         checkFnLogic(&c, f.*);
         c.popScope(0);
 
-        if (f.returnsValue() and !c.has_value_return) {
+        if (f.returnsValue() and !inferredReturn(f.*) and !c.has_value_return) {
             d.err("E005", f.line, f.col, u.fmt("`{s}` returns `{s}` but never does: return a value with `<- value;`", .{ f.name, f.ret_type.? }));
         }
     }
     for (file.lets, 0..) |l, i| {
         if (!c.lets_used[i]) d.warn("W108", l.line, l.col, u.fmt("the global `{s}` is never used", .{l.name}));
+    }
+    // W120: a function the program can never run is left out of the output
+    if (infer == null and has_main and cfg.kind == .exe) {
+        const live = reach.liveFns(file, false);
+        for (file.fns, 0..) |f, i| if (!live[i]) {
+            d.warn("W120", f.line, f.col, u.fmt("{s} `{s}` is never called, so it is left out of the program (and costs no tokens); call it, give it a `law`, or delete it", .{ if (f.method != null) "method" else "function", shownName(f) }));
+        };
     }
     // a program without `main` can't be built: say so here, not in the target compiler's words
     if (!has_main and cfg.kind == .exe) {
@@ -313,7 +443,16 @@ fn checkBlock(c: *Checker, stmts: []const ast.Stmt) void {
     var after_endless: ?[]const u8 = null;
     var reported = false;
 
+    // the rest of the block after `<-` or a `never` call never runs
+    var in_dead = false;
+    defer if (in_dead) {
+        c.dead -= 1;
+    };
     for (stmts, 0..) |s, si| {
+        if (!in_dead and (after_return or after_never != null)) {
+            in_dead = true;
+            c.dead += 1;
+        }
         if (!reported and s != .attr) {
             if (after_return) {
                 c.d.warn("W105", s.line(), s.col(), u.fmt("this comes after {s} and will never run", .{after_what}));
@@ -357,6 +496,13 @@ fn checkBlock(c: *Checker, stmts: []const ast.Stmt) void {
                 c.useWords(e.raw);
             },
             .ret => |r| {
+                // a value alone on a line returns only from the last line of the function
+                if (r.implicit and !(c.in_fn and stmts.ptr == c.f.body.ptr and si == stmts.len - 1)) {
+                    const v = r.value.?;
+                    _ = exprType(c, v, r.line, r.col);
+                    c.d.err("E012", r.line, r.col, u.fmt("`{s}` alone on a line does nothing: only the last line of a function returns its value. Return it here with `<- {s};`, or discard it with `_ = {s};`", .{ v.text, v.text, v.text }));
+                    continue;
+                }
                 if (c.in_defer > 0) c.d.err("E050", r.line, r.col, "a `defer` runs while its block is being left, so it can't return (`<-`) itself");
                 checkReturn(c, r);
                 after_return = true;
@@ -375,7 +521,20 @@ fn checkBlock(c: *Checker, stmts: []const ast.Stmt) void {
                 // `hero.heal(5)` becomes `Hero_heal(hero, 5)` here, for good
                 const cp = &@constCast(stmts)[si].call;
                 if (methodCall(c, cp) == .bad) continue;
+                fillDefaults(c, cp);
                 const call = cp.*;
+                // the last line of a function that returns a value: a call there is what it returns
+                if (c.in_fn and stmts.ptr == c.f.body.ptr and si == stmts.len - 1 and (c.f.returnsValue() or inferredReturn(c.f.*))) {
+                    if (c.file.findFn(call.name)) |callee| if (callee.returnsValue() or inferredReturn(callee.*)) {
+                        const callp = u.gpa.create(ast.Call) catch u.oom();
+                        callp.* = call;
+                        const r: ast.Ret = .{ .value = .{ .kind = .call, .text = callText(c.file, call), .call = callp }, .line = call.line, .col = call.col, .implicit = true };
+                        @constCast(stmts)[si] = .{ .ret = r };
+                        checkReturn(c, r);
+                        after_return = true;
+                        continue;
+                    };
+                }
                 checkCall(c, call);
                 if (c.file.findFn(call.name)) |callee| {
                     // E012: a returned value must be used, returned or discarded
@@ -408,6 +567,10 @@ fn checkBlock(c: *Checker, stmts: []const ast.Stmt) void {
             .attr => |a| {
                 if (a.value.len == 0) c.d.warn("W106", a.line, a.col, u.fmt("attribute `~ {s}` has no value", .{a.key}));
                 checkSpelling(c, a.value, a.line, a.col + @as(u32, @intCast(3 + a.key.len)));
+                // a mood shapes what the AI writes after it in its block (`|`, `@`, `§`): there must be some
+                // (a file's moods put in front of each of its functions are checked with the file)
+                const own = !c.in_fn or a.line >= c.f.line;
+                if (own and !ast.hasAiLine(stmts[si + 1 ..])) c.d.err("E053", a.line, a.col, u.fmt("`~ {s} {s}` sets the mood of what the AI writes after it in this block, but no `|`, `@` or `§` line comes after it: move it above one", .{ a.key, a.value }));
             },
             .law => |l| {
                 checkLaw(c, l);
@@ -442,6 +605,47 @@ fn callText(file: ast.File, call: ast.Call) []const u8 {
 fn shownName(f: ast.Fn) []const u8 {
     if (f.method) |m| return u.fmt("{s}.{s}", .{ f.params[0].ty, m });
     return f.name;
+}
+
+/// Does `e` call anything? A call may change the object it is given.
+fn hasCall(e: ast.Expr) bool {
+    return switch (e.kind) {
+        .call => true,
+        .struct_lit => for (e.fields) |fi| {
+            if (hasCall(fi.value)) break true;
+        } else false,
+        .list => for (e.items) |it| {
+            if (hasCall(it)) break true;
+        } else false,
+        .binary, .unary, .index, .field => (e.lhs != null and hasCall(e.lhs.?.*)) or (e.rhs != null and hasCall(e.rhs.?.*)),
+        .string, .int, .float, .boolean, .null_lit, .ident => false,
+    };
+}
+
+/// Is the code being checked a method of the class `class`? Only there may
+/// its `priv` fields and methods be used.
+fn insideClass(c: *Checker, class: []const u8) bool {
+    return c.in_fn and c.f.method != null and u.eql(c.f.params[0].ty, class);
+}
+
+/// `f(1)` where `f(int a, int b := 2)`: the parameters a call leaves out get
+/// their defaults, as if the call had given them (`f(1, 2)` from here on).
+fn fillDefaults(c: *Checker, call: *ast.Call) void {
+    if (std.mem.indexOfScalar(u8, call.name, '.') != null) return;
+    // `input()` asks with no prompt: `input("")`
+    if (u.eql(call.name, "input") and call.args.len == 0 and c.file.findFn("input") == null) {
+        const args = u.gpa.alloc(ast.Expr, 1) catch u.oom();
+        args[0] = .{ .kind = .string, .text = "\"\"" };
+        call.args = args;
+        return;
+    }
+    const callee = c.file.findFn(call.name) orelse return;
+    if (call.args.len >= callee.params.len) return;
+    for (callee.params[call.args.len..]) |p| if (p.default == null) return;
+    const args = u.gpa.alloc(ast.Expr, callee.params.len) catch u.oom();
+    @memcpy(args[0..call.args.len], call.args);
+    for (callee.params[call.args.len..], call.args.len..) |p, i| args[i] = p.default.?;
+    call.args = args;
 }
 
 const MethodCall = enum { no, yes, bad };
@@ -612,9 +816,11 @@ fn numberMeet(c: *Checker, op: []const u8, l: ast.Expr, lt: []const u8, r: ast.E
     const b = baseType(rt);
     // an int literal next to a float is fine: 2 * speed
     if ((isIntLiteral(l) and u.eql(b, "float")) or (isIntLiteral(r) and u.eql(a, "float"))) return "float";
+    // two integer types: the smaller one if the result provably fits it, else the type that holds both
     if (ast.isInt(a) and ast.isInt(b)) {
-        c.d.err("E014", line, col, u.fmt("`{s}` mixes `{s}` and `{s}`: which one should the result be? Convert one side, as in `{s}({s})` (only `int` adapts by itself)", .{ op, a, b, a, r.text }));
-        return a;
+        const m = ast.mixInts(c.file, op, l, a, r, b, .{ .ctx = c, .f = peekCb });
+        if (m.widened) c.d.warn("W123", line, col, u.fmt("`{s} {s} {s}` mixes `{s}` and `{s}`, so it is worked out as `{s}`", .{ l.text, op, r.text, a, b, m.ty }));
+        return m.ty;
     }
     const int_side = if (ast.isInt(a)) l else r;
     c.d.err("E014", line, col, u.fmt("`{s}` mixes `{s}` and `{s}`; convert `{s}` with `float(...)` (Yum never converts between integers and floats silently)", .{ op, a, b, int_side.text }));
@@ -743,6 +949,11 @@ fn builtinCall(c: *Checker, call: ast.Call) ?[]const u8 {
 /// caller must be able to fail when the builtin can (E028).
 /// The type of `e`, without reporting what is wrong with it (the caller
 /// checks it again, with messages).
+fn peekCb(ctx: *anyopaque, e: ast.Expr) ?[]const u8 {
+    const c: *Checker = @ptrCast(@alignCast(ctx));
+    return peekType(c, e);
+}
+
 fn peekType(c: *Checker, e: ast.Expr) ?[]const u8 {
     const n = c.d.list.items.len;
     const t = exprType(c, e, 0, 0);
@@ -842,7 +1053,8 @@ fn throughObject(c: *Checker, e: ast.Expr) bool {
 
 /// Why a local can't be assigned.
 fn whyFixed(l: Local) []const u8 {
-    if (l.is_param) return u.fmt("a parameter; copy it first: `my_{s} := {s}`", .{ l.name, l.name });
+    if (l.is_param and u.eql(l.name, "self")) return "the object the method was called on; change its fields instead (`self.field = ...`)";
+    if (l.is_param) return u.fmt("a constant parameter (`{s}::`); drop the `::` to let the function change its own copy", .{l.name});
     if (l.is_loop) return "a loop variable";
     if (l.is_const) return "a constant (declared with `::`)";
     if (l.is_some) return u.fmt("the value taken out by `if {s} := ...`; copy it first: `my_{s} := {s}`", .{ l.name, l.name, l.name });
@@ -940,6 +1152,9 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                 c.d.err("E021", line, col, u.fmt("{s} `{s}` has no field `{s}`{s}", .{ @tagName(td.kind), td.name, e.op, method }));
                 return null;
             };
+            if (f.is_priv and !insideClass(c, td.name)) {
+                c.d.err("E045", line, col, u.fmt("field `{s}.{s}` is `priv`: only the methods of class `{s}` may use it", .{ td.name, f.name, td.name }));
+            }
             return f.ty;
         },
         .struct_lit => {
@@ -951,6 +1166,27 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                 c.d.err("E014", line, col, u.fmt("`{s}{{ ... }}` needs a struct or a class, but `{s}` is a {s}", .{ e.op, e.op, @tagName(td.kind) }));
                 return null;
             }
+            // a record: its fields are what its values are
+            if (td.anon) {
+                for (e.fields, @constCast(td.fields)) |fi, *f| {
+                    const got = exprType(c, fi.value, line, col) orelse continue;
+                    if (u.eql(got, "[]") or u.eql(got, "null")) {
+                        c.d.err("E014", line, col, u.fmt("can't tell the type of `{s}` in a record; give it a type first, as in a variable", .{fi.value.text}));
+                        continue;
+                    }
+                    f.ty = got;
+                }
+                return td.name;
+            }
+            // `Hello{ "hi" }`: the values are the fields in the order they are declared
+            if (e.fields.len > 0 and e.fields[0].name.len == 0) {
+                if (e.fields.len > td.fields.len) {
+                    c.d.err("E021", line, col, u.fmt("`{s}{{ ... }}` gives {d} values, but {s} `{s}` has {d} field(s)", .{ td.name, e.fields.len, @tagName(td.kind), td.name, td.fields.len }));
+                    for (e.fields) |fi| _ = exprType(c, fi.value, line, col);
+                    return td.name;
+                }
+                for (@constCast(e.fields), 0..) |*fi, i| fi.name = td.fields[i].name;
+            }
             for (e.fields, 0..) |fi, i| {
                 for (e.fields[0..i]) |prev| if (u.eql(prev.name, fi.name)) c.d.err("E007", line, col, u.fmt("field `{s}` is given twice", .{fi.name}));
                 const f = td.field(fi.name) orelse {
@@ -958,6 +1194,9 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                     _ = exprType(c, fi.value, line, col);
                     continue;
                 };
+                if (f.is_priv and !insideClass(c, td.name)) {
+                    c.d.err("E045", line, col, u.fmt("field `{s}.{s}` is `priv`: only the methods of class `{s}` may set it", .{ td.name, f.name, td.name }));
+                }
                 if (exprType(c, fi.value, line, col)) |got| if (!fits(f.ty.?, got, fi.value)) {
                     c.d.err("E014", line, col, u.fmt("field `{s}.{s}` is `{s}`, but `{s}` is `{s}`{s}", .{ td.name, f.name, f.ty.?, fi.value.text, got, mismatchHint(f.ty.?, got) }));
                 };
@@ -968,7 +1207,8 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                 for (e.fields) |fi| if (u.eql(fi.name, f.name)) {
                     given = true;
                 };
-                if (!given) c.d.err("E021", line, col, u.fmt("`{s}{{ ... }}` is missing field `{s} {s}` (it has no default)", .{ td.name, f.ty.?, f.name }));
+                // a field left out starts at its zero value; only an object has none
+                if (!given and ast.isClass(baseType(f.ty.?))) c.d.err("E021", line, col, u.fmt("`{s}{{ ... }}` needs `{s}`: an object has no zero value (or make the field `?{s} {s}`)", .{ td.name, f.name, f.ty.?, f.name }));
             }
             return td.name;
         },
@@ -978,6 +1218,14 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
                 c.d.err("E014", line, col, u.fmt("an index must be an integer, but `{s}` is `{s}`", .{ e.rhs.?.text, it }));
             };
             const t = bt orelse return null;
+            // `rec[1]`: the field in that place of a record
+            if (ast.findType(c.file, baseType(t))) |td| if (td.anon) {
+                const f = ast.recordField(c.file, baseType(t), e.rhs.?.*) orelse {
+                    c.d.err("E014", line, col, u.fmt("a record is indexed by a place written out, from 0 to {d}: `{s}[0]`", .{ td.fields.len - 1, e.lhs.?.text }));
+                    return null;
+                };
+                return f.ty;
+            };
             return listElem(t) orelse {
                 c.d.err("E014", line, col, u.fmt("only lists can be indexed, but `{s}` is `{s}`", .{ e.lhs.?.text, t }));
                 return null;
@@ -1000,11 +1248,14 @@ fn exprType(c: *Checker, e: ast.Expr, line: u32, col: u32) ?[]const u8 {
         .call => {
             const cp = e.call.?;
             if (methodCall(c, cp) == .bad) return null;
+            fillDefaults(c, cp);
             const call = cp.*;
             if (builtinCall(c, call)) |t| return t;
             if (std.mem.indexOfScalar(u8, call.name, '.') != null) return unionCall(c, call);
             checkCall(c, call);
             const f = c.file.findFn(call.name) orelse return null;
+            // `? name(...)` whose return type isn't known yet
+            if (inferredReturn(f.*)) return null;
             return f.ret_type orelse "void";
         },
         .unary => {
@@ -1112,9 +1363,16 @@ fn checkCall(c: *Checker, call: ast.Call) void {
         for (call.args) |a| _ = exprType(c, a, call.line, call.col);
         return;
     };
+    // (here, not in methodCall: a method call may have become a plain call in an earlier round)
+    if (callee.method) |m| if (callee.is_priv and !insideClass(c, callee.params[0].ty)) {
+        c.d.err("E045", call.line, call.col, u.fmt("method `{s}.{s}` is `priv`: only the methods of class `{s}` may call it", .{ callee.params[0].ty, m, callee.params[0].ty }));
+    };
     if (callee.params.len != call.args.len) {
         const skip: usize = if (callee.method != null) 1 else 0;
-        c.d.err("E003", call.line, call.col, u.fmt("`{s}` takes {d} argument(s) but got {d}", .{ shownName(callee.*), callee.params.len - skip, call.args.len -| skip }));
+        var least: usize = callee.params.len;
+        while (least > skip and callee.params[least - 1].default != null) least -= 1;
+        const takes = if (least == callee.params.len) u.fmt("{d}", .{callee.params.len - skip}) else u.fmt("{d} to {d}", .{ least - skip, callee.params.len - skip });
+        c.d.err("E003", call.line, call.col, u.fmt("`{s}` takes {s} argument(s) but got {d}", .{ shownName(callee.*), takes, call.args.len -| skip }));
     }
     // E028: a call that can fail needs a caller that can fail
     if (c.in_fn) if (callee.ret_type) |rt| if (rt.len > 0 and rt[0] == '!') {
@@ -1132,6 +1390,8 @@ fn checkCall(c: *Checker, call: ast.Call) void {
             if (!u.eql(got, "[]") and !u.eql(got, "void") and !u.eql(got, "never")) inf.add(callee.name, i, baseType(got), call.line);
         };
         if (u.eql(prm.ty, "?")) continue;
+        // a default filled in for a left-out argument is checked where it is declared
+        if (prm.default) |dv| if (dv.text.ptr == a.text.ptr) continue;
         if (!fits(prm.ty, got, a)) {
             c.d.err("E014", call.line, call.col, u.fmt("argument {d} of `{s}` (`{s}`) must be `{s}`, but `{s}` is `{s}`{s}", .{ if (callee.method != null) i else i + 1, shownName(callee.*), prm.name, prm.ty, a.text, got, mismatchHint(prm.ty, got) }));
         }
@@ -1140,7 +1400,18 @@ fn checkCall(c: *Checker, call: ast.Call) void {
 
 /// `name := value`, `Type name = value`, `name :: value`, `_ = value`.
 fn checkBind(c: *Checker, b: ast.Bind) void {
-    const got = exprType(c, b.value, b.line, b.col);
+    if (b.zero) {
+        // `Type name;` starts at the zero value; an object has none
+        const t = b.ty.?;
+        if (!checkType(c, t, b.line, b.col)) return;
+        if (ast.isClass(baseType(t))) {
+            c.d.err("E052", b.line, b.col, u.fmt("an object has no zero value: give `{s}` one (`{s} {s} = {s}{{ ... }};`), or declare it `?{s} {s};` (it starts as `null`)", .{ b.name, t, b.name, t, t, b.name }));
+        }
+    }
+    // what the value does with `self` counts only if the local is used (a
+    // thrown-away value never counts)
+    const cap: Checker.Captured = if (b.zero) .{ .ty = b.ty, .used_self = false } else c.captureSelf(b.value, b.line, b.col);
+    const got = cap.ty;
     if (got) |g| {
         if (u.eql(g, "void") or u.eql(g, "never")) {
             const what = if (b.value.call) |call| call.name else b.value.text;
@@ -1197,7 +1468,7 @@ fn checkBind(c: *Checker, b: ast.Bind) void {
         c.d.err("E014", b.line, b.col, u.fmt("`[]` has no item type yet: write `[T] {s} = []`", .{b.name}));
         ty = null;
     }
-    u.append(Local, &c.scope, .{ .name = b.name, .ty = ty, .line = b.line, .col = b.col, .is_param = false, .mutable = !b.is_const, .is_const = b.is_const });
+    u.append(Local, &c.scope, .{ .name = b.name, .ty = ty, .line = b.line, .col = b.col, .is_param = false, .mutable = !b.is_const, .is_const = b.is_const, .feeds_self = cap.used_self });
 }
 
 /// `target = v`, `target += v`: the root must be a local that isn't a
@@ -1209,6 +1480,15 @@ fn checkAssign(c: *Checker, a: ast.Assign) void {
     };
     if (c.lookup(root)) |loc| {
         if (!loc.mutable and !throughObject(c, a.target)) c.d.err("E024", a.line, a.col, u.fmt("can't change `{s}`: `{s}` is {s}", .{ a.target.text, root, whyFixed(loc.*) }));
+        // `total = value` on a local: what the value does with `self` counts once `total` is used
+        if (a.target.kind == .ident and !loc.is_param and u.eql(a.op, "=")) {
+            const cap = c.captureSelf(a.value, a.line, a.col);
+            if (cap.used_self) loc.feeds_self = true;
+            const want = loc.ty orelse return;
+            const got = cap.ty orelse return;
+            if (!fits(want, got, a.value)) c.d.err("E014", a.line, a.col, u.fmt("`{s}` is `{s}`, but `{s}` is `{s}`{s}", .{ a.target.text, want, a.value.text, got, mismatchHint(want, got) }));
+            return;
+        }
     } else if (c.letIndex(root)) |i| {
         c.lets_used[i] = true;
     } else if (ast.findConst(c.file, root) != null) {
@@ -1286,6 +1566,17 @@ fn checkMatch(c: *Checker, m: ast.Match) void {
 
 fn checkReturn(c: *Checker, r: ast.Ret) void {
     const f = c.f;
+    // `? name(...)`: each value returned says what the return type is (check.resolve)
+    if (inferredReturn(f.*)) {
+        const v = r.value orelse return;
+        c.has_value_return = true;
+        const got = exprType(c, v, r.line, r.col) orelse return;
+        const inf = c.infer orelse return;
+        if (u.eql(got, "null")) {
+            inf.add(f.name, ret_null_idx, got, r.line);
+        } else if (!u.eql(got, "[]") and !u.eql(got, "void") and !u.eql(got, "never")) inf.add(f.name, ret_idx, got, r.line);
+        return;
+    }
     if (r.value) |v| {
         c.has_value_return = true;
         if (!f.returnsValue()) {
@@ -1896,6 +2187,13 @@ fn checkFor(c: *Checker, f: ast.For) void {
             c.d.err("E007", f.line, f.col, u.fmt("the loop variable `{s}` already exists; pick another name", .{f.name}));
         }
         u.append(Local, &c.scope, .{ .name = f.name, .ty = elem, .line = f.line, .col = f.col, .is_param = false, .is_loop = true });
+    }
+    if (f.index) |ix| {
+        if (elem != null and listElem(exprType(c, f.iter, f.line, f.col) orelse "") == null) {
+            c.d.err("E014", f.line, f.col, u.fmt("`for {s}, {s} in` goes over a list, but `{s}` isn't one", .{ ix, f.name, f.iter.text }));
+        }
+        if (c.lookup(ix) != null or u.eql(ix, f.name)) c.d.err("E007", f.line, f.col, u.fmt("the index `{s}` already exists; pick another name", .{ix}));
+        u.append(Local, &c.scope, .{ .name = ix, .ty = "int", .line = f.line, .col = f.col, .is_param = false, .is_loop = true });
     }
     c.loop_depth += 1;
     checkBlock(c, f.body);

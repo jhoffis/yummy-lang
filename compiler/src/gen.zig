@@ -3,6 +3,8 @@ const std = @import("std");
 const u = @import("util.zig");
 const ast = @import("ast.zig");
 const canon = @import("canon.zig");
+const reachability = @import("reach.zig");
+const autofree = @import("autofree.zig");
 /// `$name` references in prose (`refs` is taken: it names the holes of a call).
 const dollar = @import("refs.zig");
 const lockfile = @import("lock.zig");
@@ -341,7 +343,10 @@ pub fn writeZigBuild(cfg: Config, exe_name: []const u8) !void {
         \\
         \\pub fn build(b: *std.Build) void {
         \\    const target = b.standardTargetOptions(.{});
-        \\    const optimize = b.standardOptimizeOption(.{});
+        \\    // optimized, with Zig's safety checks kept (`zig build -Doptimize=Debug` for a debugger)
+        \\    // (newer Zig names the modes `.safe`, ...; older ones `.ReleaseSafe`, ...)
+        \\    const safe: std.builtin.OptimizeMode = if (@hasField(std.builtin.OptimizeMode, "safe")) .safe else .ReleaseSafe;
+        \\    const optimize = b.option(std.builtin.OptimizeMode, "optimize", "Debug, ReleaseSafe, ReleaseFast or ReleaseSmall (default ReleaseSafe)") orelse safe;
         \\
     );
     if (headers.len > 0) {
@@ -640,6 +645,9 @@ pub const BuildOptions = struct {
     /// `--redo=NAME,...`: the prose holes of these functions are filled again.
     redo: []const []const u8 = &.{},
     dry_run: bool = false,
+    /// Functions `yumc fix` just changed: compiled again as changed, without asking
+    /// the triage model, and their holes keep the fixed code (fix.zig).
+    fixed: []const []const u8 = &.{},
 };
 
 const BuildResult = struct { ok: bool, output: []const u8 };
@@ -754,6 +762,40 @@ fn cachePath(hash: []const u8) []const u8 {
     return u.fmt("{s}/{s}", .{ cache_dir, hash });
 }
 
+/// Where the generated code of functions that are no longer called is kept,
+/// so that calling one again costs no tokens: `.yum/unused.zig` or `.c`.
+fn unusedPath(cfg: Config) []const u8 {
+    return u.fmt(".yum/unused{s}", .{std.fs.path.extension(cfg.outFile())});
+}
+
+/// Functions left out of the program (reach.prune) keep their generated code
+/// in `unusedPath`; one that is called again gets it back from there, as if
+/// it had never left the output.
+fn parkUnused(cfg: Config, whole: ast.File, live: ast.File, prev: *?Sections) void {
+    const cp = cfg.comment();
+    const path = unusedPath(cfg);
+    const parked: Sections = if (u.readFileOrNull(path)) |t| (parseSections(t, cp) catch Sections{}) else .{};
+    // called again: back where the build looks for it
+    for (live.fns) |f| {
+        if (prev.* != null and prev.*.?.get(f.name) != null) continue;
+        const text = parked.get(f.name) orelse continue;
+        if (prev.* == null) prev.* = .{};
+        setSection(&prev.*.?, f.name, text);
+    }
+    // left out: kept aside
+    var keep: u.Str = .empty;
+    for (whole.fns) |f| {
+        if (live.findFn(f.name) != null) continue;
+        const text = (if (prev.*) |p| p.get(f.name) else null) orelse parked.get(f.name) orelse continue;
+        u.putf(&keep, "{s}\n\n", .{text});
+    }
+    if (keep.items.len > 0) {
+        u.writeFile(path, keep.items) catch {};
+    } else if (parked.names.items.len > 0) {
+        u.writeFile(path, "") catch {};
+    }
+}
+
 fn setSection(s: *Sections, name: []const u8, text: []const u8) void {
     for (s.names.items, 0..) |n, i| if (u.eql(n, name)) {
         s.texts.items[i] = text;
@@ -805,7 +847,11 @@ fn triage(cfg: Config, cands: []const []const u8, pairs: []const []const same.Pa
 /// checks in order (SPEC.md 8.2): section cache, deterministic "essentially the
 /// same", then one tiny triage call for reworded prose. Only what survives is
 /// sent to the AI, with the minimum context.
-pub fn build(cfg: Config, file: ast.File, warnings: []const ast.Diag, opts: BuildOptions) !bool {
+pub fn build(cfg: Config, whole: ast.File, warnings: []const ast.Diag, opts: BuildOptions) !bool {
+    // a function the program never runs is left out (reach.zig, W120)
+    const file = reachability.prune(whole, cfg.kind == .lib);
+    // objects that never leave their block are freed where it ends (autofree.zig)
+    autofree.apply(file);
     const filler = canon.fillerList(cfg);
     const out_path = cfg.outFile();
     const lock = lockfile.load();
@@ -819,6 +865,7 @@ pub fn build(cfg: Config, file: ast.File, warnings: []const ast.Diag, opts: Buil
             break :blk null;
         };
     }
+    parkUnused(cfg, whole, file, &prev);
 
     // step 4: what is dirty, and can we avoid the AI for it?
     for (opts.redo) |n| if (file.findFn(n) == null) {
@@ -842,6 +889,11 @@ pub fn build(cfg: Config, file: ast.File, warnings: []const ast.Diag, opts: Buil
             reason = "changed";
         } else if (sec == null) {
             reason = "missing from the output";
+        }
+        if (contains(opts.fixed, f.name)) {
+            u.append([]const u8, &dirty, f.name);
+            u.print("  {s} {s} {s}\n", .{ u.yellow("~"), f.name, u.dim("(fixed by yumc fix)") });
+            continue;
         }
         if (sec != null and locked != null and !u.eql(u.hash(sec.?), locked.?.gen_hash)) {
             const what = if (reason != null) "and will be regenerated" else "and is kept (move the edit into `explicit` to make it permanent)";
@@ -939,7 +991,7 @@ pub fn build(cfg: Config, file: ast.File, warnings: []const ast.Diag, opts: Buil
     const system = systemPrompt(cfg);
     const user = userPrompt(cfg, file, filler, prev, dirty.items, need_prelude, warnings);
     if (opts.dry_run) {
-        u.print("{s}\n\n---\n\n{s}\n", .{ system, user });
+        u.print("{s}\n\n---\n\n{s}\n", .{ backend.withPreamble(system), user });
         u.print("{s} would send ~{s} tokens; nothing was sent\n", .{ u.cyan("yumc:"), backend.kilo((system.len + user.len) / 4) });
         return true;
     }
@@ -2561,7 +2613,7 @@ fn buildCompiled(cfg: Config, file: ast.File, opts: BuildOptions, prev: ?Section
             var total: usize = 0;
             for (plan, 0..) |b, i| {
                 if (plan.len > 1) u.print("==== call {d} of {d}: {s}, effort {s}\n\n", .{ i + 1, plan.len, b.model, b.effort });
-                u.print("{s}\n\n---\n\n{s}\n", .{ b.system, b.user });
+                u.print("{s}\n\n---\n\n{s}\n", .{ backend.withPreamble(b.system), b.user });
                 total += b.inputTokens();
             }
             u.print("{s} would send ~{s} tokens; nothing was sent\n", .{ u.cyan("yumc:"), backend.kilo(total) });

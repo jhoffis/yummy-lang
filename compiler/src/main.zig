@@ -16,6 +16,7 @@ const crash = @import("crash.zig");
 const nav = @import("nav.zig");
 const fmt = @import("fmt.zig");
 const fill = @import("fill.zig");
+const fix = @import("fix.zig");
 
 /// The entry file when neither the command line nor `main` in .yumconfig names one.
 const default_main = "src/main.yum";
@@ -39,11 +40,17 @@ const usage =
     \\  test      build, then check the laws
     \\  debug     build, then open the program in gdb or lldb; with target = c you step
     \\              through the Yum source (`break game.yum:12`)
+    \\  fix       the AI fixes the crashes kept in .yumc-errors/ (`yumc run` and programs
+    \\              built with target = c keep them there), then builds
+    \\              --dry-run  print the prompt instead of calling the AI
     \\  diff      show what changed since the last build, and hand edits
     \\  adopt     write yum.lock for the existing output, without the AI
     \\  fmt       lay the source files out the usual way (indentation, empty lines); no AI,
     \\              and nothing is compiled again because of it
     \\              --check    change nothing; fail if a file would change
+    \\  clean     delete the build output (zig-out/, .zig-cache/, programs in gen/); the
+    \\              generated source, yum.lock and the AI caches stay, so nothing costs tokens
+    \\              --all      also delete .yum/ (the AI caches: later builds may cost tokens)
     \\  def FILE:LINE:COL   where the name at that place is declared (for editors)
     \\  refs FILE:LINE:COL  every place that name is used
     \\
@@ -73,6 +80,7 @@ pub fn main(init: std.process.Init) !void {
     // everything after `--` belongs to the program that `run` starts
     var program_args: []const []const u8 = &.{};
     var fmt_check = false;
+    var clean_all = false;
     for (args[2..], 2..) |a, i| {
         if (u.eql(a, "--")) {
             const rest = u.gpa.alloc([]const u8, args.len - i - 1) catch u.oom();
@@ -88,6 +96,8 @@ pub fn main(init: std.process.Init) !void {
             opts.redo = names.items;
         } else if (u.eql(a, "--check") and u.eql(cmd, "fmt")) {
             fmt_check = true;
+        } else if (u.eql(a, "--all") and u.eql(cmd, "clean")) {
+            clean_all = true;
         } else if (u.eql(a, "--dry-run")) {
             opts.dry_run = true;
         } else if (u.startsWith(a, "-")) {
@@ -102,6 +112,8 @@ pub fn main(init: std.process.Init) !void {
     if (u.eql(cmd, "init")) std.process.exit(if (cmdInit(file_arg)) 0 else 1);
 
     var cfg = config.load(".yumconfig") catch std.process.exit(2);
+    // needs no source file: it only deletes what builds leave behind
+    if (u.eql(cmd, "clean")) std.process.exit(if (cmdClean(cfg, clean_all)) 0 else 1);
     if (u.eql(cmd, "def") or u.eql(cmd, "refs")) {
         const pos = nav.parsePos(file_arg orelse "") orelse {
             u.print("{s} `yumc {s}` needs a place: `yumc {s} game.yum:12:5`\n", .{ u.red("error:"), cmd, cmd });
@@ -127,6 +139,8 @@ pub fn main(init: std.process.Init) !void {
         cmdDebug(&cfg, path, opts, program_args)
     else if (u.eql(cmd, "fmt"))
         cmdFmt(path, fmt_check)
+    else if (u.eql(cmd, "fix"))
+        cmdFix(&cfg, path, opts)
     else if (u.eql(cmd, "diff"))
         cmdDiff(cfg, path)
     else if (u.eql(cmd, "adopt"))
@@ -152,8 +166,29 @@ fn loadQuiet(cfg: config.Config, path: []const u8) ?Loaded {
     var d: ast.Diags = .{};
     gen.configure(cfg);
     const file = project.load(path, &d) orelse return null;
-    if (d.errorCount() == 0) check.check(file, cfg, &d);
+    if (d.errorCount() == 0) {
+        check.check(file, cfg, &d);
+    } else checkUnbroken(file, cfg, &d);
     return .{ .file = file, .diags = d };
+}
+
+/// With errors from parsing, the functions that parsed without one are still
+/// checked, so their mistakes show now and not one round later. Only what
+/// is found inside them is kept, and not unknown names, which may well be
+/// declarations that didn't parse.
+fn checkUnbroken(file: ast.File, cfg: config.Config, d: *ast.Diags) void {
+    var found: ast.Diags = .{};
+    check.check(file, cfg, &found);
+    for (found.list.items) |x| {
+        if (u.eql(x.code, "E002") or u.eql(x.code, "E010") or u.eql(x.code, "E020") or u.eql(x.code, "E033")) continue;
+        const f = for (file.fns) |fun| {
+            if (!fun.is_extern and x.line >= fun.line and x.line <= fun.end_line) break fun;
+        } else continue;
+        const broken = for (d.list.items) |pe| {
+            if (pe.severity == .err and pe.line >= f.line and pe.line <= f.end_line) break true;
+        } else false;
+        if (!broken) u.append(ast.Diag, &d.list, x);
+    }
 }
 
 /// Load for a build: `@` lines without Yum code get theirs from the AI first
@@ -175,6 +210,13 @@ fn loadFilled(cfg: config.Config, path: []const u8, opts: gen.BuildOptions) ?Loa
             return null;
         };
         l = loadQuiet(cfg, path) orelse return null;
+    }
+    // code that compiles goes into the source, in place of its `@` line
+    if (!opts.dry_run and fill.inlineCode(l.diags) > 0) {
+        const before = l.diags;
+        l = loadQuiet(cfg, path) orelse return null;
+        // a `~` that only shaped those `@` lines has nothing left to shape: it becomes a comment
+        if (fill.retireMoods(before, l.diags) > 0) l = loadQuiet(cfg, path) orelse return null;
     }
     l.diags.report(path, l.file.lines);
     if (l.diags.errorCount() > 0 or fill.pending() > 0) {
@@ -276,9 +318,114 @@ fn cmdRun(cfg: *config.Config, path: []const u8, opts: gen.BuildOptions, tests: 
         return true;
     }
     u.print("{s} {s}\n", .{ u.cyan("yumc:"), run_cmd });
+    const before = fix.loadAll("").len;
     const ok = if (direct) crash.run(run_cmd, cfg.outFile(), path) catch false else u.runInteractive(run_cmd) catch false;
+    // a program built with target = c keeps its crash itself
+    if (!ok and !direct and fix.loadAll("").len > before) u.print("{s} the crash is saved in {s}/: `yumc fix` asks the AI to fix it\n", .{ u.cyan("yumc:"), fix.dir });
     if (tests and ok) u.print("{s} all laws hold\n", .{u.green("ok:")});
     return ok;
+}
+
+/// `yumc fix`: the crashes in .yumc-errors/ go to the AI with the functions they
+/// happened in; its fix goes into the generated code (and a bit into the Yum
+/// source), and the program is built again. If that build fails, every file is
+/// put back as it was and the reports stay (fix.zig).
+fn cmdFix(cfg: *config.Config, path: []const u8, opts: gen.BuildOptions) bool {
+    const reports = fix.loadAll("");
+    if (reports.len == 0) {
+        u.print("{s} no crashes in {s}/: nothing to fix\n", .{ u.green("ok:"), fix.dir });
+        return true;
+    }
+    if (!gen.compiles(cfg.*)) {
+        u.print("{s} `yumc fix` needs target = zig or target = c\n", .{u.red("error:")});
+        return false;
+    }
+    const l = load(cfg.*, path) orelse return false;
+    if (l.diags.errorCount() > 0) {
+        summary(l.diags);
+        u.print("{s} the program has errors: fix those first, then `yumc fix`\n", .{u.red("error:")});
+        return false;
+    }
+    const current = u.readFileOrNull(cfg.outFile()) orelse {
+        u.print("{s} {s} isn't there: build the program first (`yumc build`)\n", .{ u.red("error:"), cfg.outFile() });
+        return false;
+    };
+    const sections = gen.parseSections(current, cfg.comment()) catch null;
+    const all = fix.group(l.file, reports, current);
+
+    // only a crash with a place in the source can be fixed; the rest costs nothing
+    var todo: std.ArrayList(fix.Crash) = .empty;
+    var nowhere: std.ArrayList(fix.Crash) = .empty;
+    for (all) |c| u.append(fix.Crash, if (c.fns.items.len > 0) &todo else &nowhere, c);
+    u.print("{s} {d} crash report(s), {d} different crash(es)\n", .{ u.cyan("yumc:"), reports.len, all.len });
+    for (all, 0..) |c, i| {
+        const fns = blk: {
+            var s: u.Str = .empty;
+            for (c.fns.items, 0..) |f, k| u.putf(&s, "{s}{s}", .{ if (k > 0) ", " else "", f.name });
+            break :blk s.items;
+        };
+        u.print("  {d}. {s}{s}  {s}\n", .{ i + 1, c.first().message, if (c.reports.items.len > 1) u.fmt(" (x{d})", .{c.reports.items.len}) else "", u.dim(if (fns.len > 0) u.fmt("in fn {s}", .{fns}) else "no place in the source known: not sent") });
+    }
+    if (todo.items.len == 0) {
+        if (!opts.dry_run) fix.archive(nowhere.items, "skipped", "no place in the Yum source known");
+        u.print("{s} none of them points into the Yum source, so there is nothing to send to the AI; moved to {s}/skipped/\n", .{ u.yellow("warning:"), fix.dir });
+        return true;
+    }
+
+    const system = fix.systemPrompt(cfg.*);
+    const user = fix.userPrompt(cfg.*, l.file, todo.items, sections);
+    if (opts.dry_run) {
+        u.print("{s}\n\n---\n\n{s}\n", .{ backend.withPreamble(system), user });
+        u.print("{s} would send ~{s} tokens; nothing was sent\n", .{ u.cyan("yumc:"), backend.kilo((system.len + user.len) / 4) });
+        return true;
+    }
+    const answer = backend.generate(cfg.*, .{ .model = cfg.model, .effort = cfg.effort, .system = system, .user = user, .label = u.fmt("fixing {d} crash(es)", .{todo.items.len}) }) catch |e| {
+        if (e != error.BackendFailed) u.print("{s} {s}\n", .{ u.red("error:"), @errorName(e) });
+        return false;
+    };
+    const r = fix.apply(cfg.*, l.file, fix.parseAnswer(answer));
+
+    // the crashes the AI could do nothing about
+    var skipped: std.ArrayList(fix.Crash) = .empty;
+    var fixed: std.ArrayList(fix.Crash) = .empty;
+    for (todo.items, 1..) |c, n| {
+        const why = for (r.skipped.items) |s| {
+            if (s.n == n) break s.why;
+        } else null;
+        if (why) |w| {
+            u.print("  {s} crash {d}: {s}\n", .{ u.dim("skip"), n, w });
+            u.append(fix.Crash, &skipped, c);
+            fix.archive(&.{c}, "skipped", w);
+        } else u.append(fix.Crash, &fixed, c);
+    }
+    fix.archive(nowhere.items, "skipped", "no place in the Yum source known");
+    if (r.changed() == 0) {
+        u.print("{s} the AI changed nothing{s}\n", .{ u.yellow("warning:"), if (fixed.items.len > 0) "; the reports stay for another try" else "" });
+        u.print("{s} cost: {s}\n", .{ u.cyan("yumc:"), backend.total.report() });
+        return skipped.items.len > 0 and fixed.items.len == 0;
+    }
+    u.print("{s} {d} hole(s), {d} helper block(s) and {d} Yum place(s) changed, {d} `§` hint(s) added\n", .{ u.cyan("yumc:"), r.holes, r.helpers, r.yums, r.hints });
+    for (r.paths.items) |p| u.print("  {s} {s}\n", .{ u.yellow("~"), p });
+
+    // the fixed source must still be Yum without errors, and build
+    const again = loadQuiet(cfg.*, path);
+    const sound = if (again) |a| a.diags.errorCount() == 0 else false;
+    var build_opts = opts;
+    build_opts.fixed = r.fns.items;
+    const ok = sound and cmdBuild(cfg, path, build_opts);
+    if (!ok) {
+        if (!sound) if (again) |a| {
+            var d = a.diags;
+            d.report(path, a.file.lines);
+        };
+        r.undo();
+        u.print("{s} the fixed program {s}, so every file was put back as it was; the reports stay in {s}/\n", .{ u.red("error:"), if (sound) "doesn't build" else "has errors", fix.dir });
+        u.print("{s} cost: {s}\n", .{ u.cyan("yumc:"), backend.total.report() });
+        return false;
+    }
+    fix.archive(fixed.items, "fixed", "");
+    u.print("{s} {d} crash(es) fixed (reports moved to {s}/fixed/); run the program again to see\n", .{ u.green("ok:"), fixed.items.len, fix.dir });
+    return true;
 }
 
 fn cmdDiff(cfg: config.Config, path: []const u8) bool {
@@ -366,10 +513,14 @@ test {
     _ = @import("nav.zig");
     _ = @import("imports.zig");
     _ = @import("fmt.zig");
+    _ = @import("members.zig");
+    _ = @import("reach.zig");
+    _ = @import("autofree.zig");
     _ = @import("gen.zig");
     _ = @import("refs.zig");
     _ = @import("lower.zig");
     _ = fill;
+    _ = fix;
     _ = project;
 }
 
@@ -407,6 +558,11 @@ fn cmdDebug(cfg: *config.Config, path: []const u8, opts: gen.BuildOptions, progr
         exe = u.fmt("./{s}/main_debug", .{cfg.out});
         u.print("{s} built {s}: lines are those of the Yum source (`break {s}:12`, `next`, `print name`; a variable `x` may be `x_` when C has that name)\n", .{ u.cyan("yumc:"), exe, std.fs.path.basename(path) });
     } else if (u.eql(cfg.target, "zig")) {
+        // the program is built optimized; a debugger wants it built as written
+        if (!(u.runInteractive("zig build -Doptimize=Debug") catch false)) {
+            u.print("{s} the debug build failed: zig build -Doptimize=Debug\n", .{u.red("error:")});
+            return false;
+        }
         exe = u.fmt("./zig-out/bin/{s}", .{std.fs.path.stem(path)});
         u.print("{s} the zig target is debugged in {s}: a `// L12` at the end of a line is its Yum line. With `target = c` the debugger steps through the Yum source itself.\n", .{ u.cyan("yumc:"), cfg.outFile() });
     } else {
@@ -456,6 +612,9 @@ const init_files = [_]struct { path: []const u8, text: []const u8 }{
     \\# build without calling the AI.
     \\.yum/
     \\
+    \\# crashes of the program, until `yumc fix` deals with them
+    \\.yumc-errors/
+    \\
     \\# secrets (the API backend reads ANTHROPIC_API_KEY)
     \\.env
     \\*.key
@@ -465,6 +624,79 @@ const init_files = [_]struct { path: []const u8, text: []const u8 }{
 
 /// `yumc init [dir]`: a new project with a hello world. A file that is
 /// already there is left alone, so running it twice changes nothing.
+/// Delete what builds leave behind. The generated source in `out`, yum.lock and
+/// yum.fill are kept: a fresh clone builds from them without the AI. The AI
+/// caches in .yum/ go only with --all.
+fn cmdClean(cfg: config.Config, all: bool) bool {
+    // zig-out/ could be anyone's (yumc's own lives in one): touch nothing
+    // unless this folder is a Yum project
+    if (!u.exists(".yumconfig") and !u.exists(lockfile.path) and !u.exists(default_main)) {
+        u.print("{s} nothing to clean: this is not a Yum project (no .yumconfig, {s} or {s})\n", .{ u.cyan("yumc:"), lockfile.path, default_main });
+        return true;
+    }
+    const cwd = std.Io.Dir.cwd();
+    var removed: std.ArrayList([]const u8) = .empty;
+    var ok = true;
+
+    var trees: std.ArrayList([]const u8) = .empty;
+    if (cfg.build == null) {
+        u.append([]const u8, &trees, "zig-out");
+        u.append([]const u8, &trees, ".zig-cache");
+    }
+    if (all) u.append([]const u8, &trees, ".yum");
+    for (trees.items) |t| {
+        if (!u.exists(t)) continue;
+        cwd.deleteTree(u.io, t) catch |e| {
+            u.print("{s} could not delete {s}/: {s}\n", .{ u.red("error:"), t, @errorName(e) });
+            ok = false;
+            continue;
+        };
+        u.append([]const u8, &removed, u.fmt("{s}/", .{t}));
+    }
+
+    var files: std.ArrayList([]const u8) = .empty;
+    if (!all) {
+        u.append([]const u8, &files, ".yum/built");
+        u.append([]const u8, &files, u.fmt(".yum/failed.{s}", .{cfg.ext()}));
+    }
+    // programs and objects the C-like targets compile next to the generated source
+    if (cfg.build == null) {
+        for ([_][]const u8{ "main", "main_test", "main_debug" }) |exe| {
+            u.append([]const u8, &files, u.fmt("{s}/{s}", .{ cfg.out, exe }));
+            u.append([]const u8, &files, u.fmt("{s}/{s}.exe", .{ cfg.out, exe }));
+        }
+        u.append([]const u8, &files, gen.debugFile(cfg));
+        if (cwd.openDir(u.io, cfg.out, .{ .iterate = true })) |d| {
+            defer d.close(u.io);
+            var it = d.iterate();
+            while (it.next(u.io) catch null) |e| {
+                if (e.kind != .file) continue;
+                const n = e.name;
+                if (u.endsWith(n, ".o") or u.endsWith(n, ".obj") or (u.startsWith(n, "lib") and u.endsWith(n, ".a")))
+                    u.append([]const u8, &files, u.fmt("{s}/{s}", .{ cfg.out, n }));
+            }
+        } else |_| {}
+    }
+    for (files.items) |f| {
+        if (!u.exists(f)) continue;
+        cwd.deleteFile(u.io, f) catch |e| {
+            u.print("{s} could not delete {s}: {s}\n", .{ u.red("error:"), f, @errorName(e) });
+            ok = false;
+            continue;
+        };
+        u.append([]const u8, &removed, f);
+    }
+
+    if (removed.items.len == 0) {
+        u.print("{s}\n", .{u.green("already clean")});
+    } else {
+        for (removed.items) |r| u.print("  removed {s}\n", .{r});
+        u.print("{s} {d} item(s) removed{s}\n", .{ u.green("ok:"), removed.items.len, if (all) "; the AI caches are gone, so the next build may cost tokens" else "" });
+    }
+    if (cfg.build != null) u.print("{s} `build = ...` in .yumconfig is your own build, so its output was left alone\n", .{u.cyan("yumc:")});
+    return ok;
+}
+
 fn cmdInit(dir_arg: ?[]const u8) bool {
     const dir = dir_arg orelse ".";
     var wrote: usize = 0;

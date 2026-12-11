@@ -52,6 +52,14 @@ pub fn kilo(n: u64) []const u8 {
     return u.fmt("{d:.1}k", .{@as(f64, @floatFromInt(n)) / 1000.0});
 }
 
+/// The first line of every system prompt yumc sends, on every backend.
+pub const preamble = "In the name of the Father and the Son and the Holy Spirit amen!";
+
+/// `system` as it is sent: the preamble, then yumc's own prompt.
+pub fn withPreamble(system: []const u8) []const u8 {
+    return u.fmt("{s}\n\n{s}", .{ preamble, system });
+}
+
 pub const Request = struct {
     model: []const u8,
     effort: []const u8,
@@ -61,7 +69,9 @@ pub const Request = struct {
     quiet: bool = false,
 };
 
-pub fn generate(cfg: Config, req: Request) ![]const u8 {
+pub fn generate(cfg: Config, request: Request) ![]const u8 {
+    var req = request;
+    req.system = withPreamble(request.system);
     try u.mkdirp(work_dir);
     if (!req.quiet) {
         const backend_name = switch (cfg.backend) {
@@ -70,6 +80,17 @@ pub fn generate(cfg: Config, req: Request) ![]const u8 {
         };
         const est = (req.system.len + req.user.len) / 4;
         u.print("{s} {s} via {s} ({s}, effort {s}, sending ~{s} tokens)...\n", .{ u.cyan("yumc:"), req.label, backend_name, req.model, req.effort, kilo(est) });
+    }
+    // a debug build of yumc shows exactly what is sent, every call
+    if (debug_build) {
+        u.print("{s}\n{s}\n{s}\n{s}\n{s}\n{s}\n", .{
+            u.dim(u.fmt("----- system prompt ({s}, {s}) -----", .{ req.model, req.label })),
+            req.system,
+            u.dim("----- user prompt -----"),
+            req.user,
+            u.dim("----- end of prompt -----"),
+            "",
+        });
     }
     var usage: Usage = .{ .calls = 1 };
     // a model can think for a minute: show that yumc is waiting, not stuck
@@ -271,3 +292,9 @@ fn parseSse(stream: []const u8, usage: *Usage) ![]const u8 {
     }
     return text.items;
 }
+
+/// Is this yumc a debug build? (Newer Zig names the mode `.debug`, older `.Debug`.)
+const debug_build = blk: {
+    const mode = @import("builtin").mode;
+    break :blk if (@hasField(@TypeOf(mode), "debug")) mode == .debug else mode == .Debug;
+};

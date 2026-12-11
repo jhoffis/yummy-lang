@@ -17,6 +17,7 @@ const std = @import("std");
 const u = @import("util.zig");
 const ast = @import("ast.zig");
 const parser = @import("parser.zig");
+const canon = @import("canon.zig");
 const backend = @import("backend.zig");
 const Config = @import("config.zig").Config;
 
@@ -36,6 +37,9 @@ pub const Site = struct {
     code: ?[]const u8 = null,
     /// Why `code` could not be used, when yumc could tell before checking.
     problem: ?[]const u8 = null,
+    /// The last line of the code right below the `@` line that it changes
+    /// (ast.Intent.this_end); 0 when there is none.
+    this_end: u32 = 0,
 };
 
 /// The `@` lines of the program that was loaded last (project.load).
@@ -65,6 +69,7 @@ pub fn forget(all: bool, fns: []const []const u8) void {
 /// Called by project.load before the first file is parsed.
 pub fn begin() void {
     sites = .empty;
+    ast.filled_lines = .empty;
     if (!loaded) {
         entries = readStore(u.readFileOrNull(path) orelse "");
         loaded = true;
@@ -146,6 +151,7 @@ pub fn expand(f: *ast.File, file_path: []const u8, d: *ast.Diags) void {
         site.code = lookup(file_path, "", it.text);
         if (site.code) |code| {
             if (declarations(code, &site)) |pf| {
+                u.append(u32, &ast.filled_lines, it.line);
                 for (pf.fns) |x| u.append(ast.Fn, &fns, x);
                 for (pf.lets) |x| u.append(ast.Let, &lets, x);
                 for (pf.types) |x| u.append(ast.TypeDecl, &types, x);
@@ -169,11 +175,12 @@ fn expandBlock(stmts: []const ast.Stmt, file_path: []const u8, func: []const u8,
         switch (s) {
             .intent => |*it| {
                 if (it.fill) {
-                    var site: Site = .{ .file = file_path, .func = func, .text = it.text, .line = it.line, .col = it.col };
+                    var site: Site = .{ .file = file_path, .func = func, .text = it.text, .line = it.line, .col = it.col, .this_end = it.this_end };
                     site.code = lookup(file_path, func, it.text);
                     var done = false;
                     if (site.code) |code| {
                         if (statements(code, &site)) |body| {
+                            u.append(u32, &ast.filled_lines, it.line);
                             for (body) |b| u.append(ast.Stmt, &out, b);
                             done = true;
                         } else d.err("E048", it.line, it.col, u.fmt("the Yum code written for this `@` line can't be used: {s}", .{site.problem.?}));
@@ -358,121 +365,304 @@ fn where(s: Site) []const u8 {
     return u.fmt("{s}:{d}", .{ s.file, if (src) |x| s.line - x.base else s.line });
 }
 
-const system_prompt =
-    \\You write Yum code. Yum is a small, strictly typed, C-like language. The compiler
-    \\yumc compiles exactly what you write, so it must be valid Yum and nothing else.
-    \\
-    \\You get a Yum project and a list of FILLs. Each FILL is an `@` line: a request in
-    \\plain language, to be replaced by Yum code that does what it says.
-    \\
-    \\- A FILL of kind "statements" is inside a function. Write the statements that take
-    \\  the place of the line. They see the function's parameters, the locals declared
-    \\  above the line, and every global, constant, type and function of the project.
-    \\  Statements only: no function or type declarations.
-    \\- A FILL of kind "declarations" is at the top level. Write functions, structs,
-    \\  enums, unions, constants or globals. No `import`. Write `main` only if asked to.
-    \\
-    \\Reply with exactly this for every FILL, and nothing else (no Markdown fences):
-    \\
-    \\=== FILL 1
-    \\<Yum code>
-    \\=== END
-    \\
-    \\Rules:
-    \\- Plain code only. Never write a `|`, `@`, `§` or `~` line, `explicit` or `law`.
-    \\  `//` comments are fine.
-    \\- Use what the project already has; call its functions instead of rewriting them.
-    \\- Do exactly what the text asks, no more.
-    \\- The compiler is strict. An unused local, an ignored return value, a reused name
-    \\  and a type mismatch are all errors.
-    \\
-    \\Yum in short:
-    \\
-    \\Statements end with `;`. Blocks use `{ }` and take no `;`. `else` goes on the line
-    \\of the closing brace: `} else {`, `} else if x {`. Conditions take no parentheses.
-    \\
-    \\Types: `int` (any integer), `i8 i16 i32 i64 u8 u16 u32 u64`, `float`, `bool`,
-    \\`str`, `[T]` (a list), `?T` (may be `null`), `!T` (a return type: can fail), and
-    \\the names of structs, enums and unions.
-    \\
-    \\Functions: the return type comes first and is left out when nothing is returned.
-    \\    int add(int a, int b) {
-    \\        return a + b;
-    \\    }
-    \\    greet(str who) {
-    \\        print("Hello,", who);
-    \\    }
-    \\`return;` leaves a function that returns nothing. A function with a return type
-    \\must return a value on every path. A value alone on a line does nothing.
-    \\A function that calls one returning `!T` must return `!T` itself.
-    \\
-    \\Locals: `x := 3;` (type inferred), `int x = 3;`, `limit :: 10;` (a constant).
-    \\Assign with `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `x++;`, `x--;`. Parameters,
-    \\constants and loop variables can't be assigned: copy first (`n := param;`).
-    \\A name can't be reused or shadowed: not another local, parameter, global,
-    \\function or type. Every local must be used. A call whose value is not used is an
-    \\error: bind it, or discard it with `_ = f();`.
-    \\
-    \\Control flow:
-    \\    if hp <= 0 { ... } else if hp < 10 { ... } else { ... }
-    \\    if value := maybe { ... }        // maybe is a ?T; value is the T inside
-    \\    while hp > 0 { ... }             // `while true {` until `break;`
-    \\    for item in list { ... }
-    \\    for i in 0..n { ... }            // 0 to n - 1
-    \\    for 3 { ... }                    // repeat; no loop variable
-    \\    break;  continue;
-    \\    match loot {                     // an enum or union value; every variant, or `else`
-    \\        coins(n) { gold += n; }      // binds a union variant's value
-    \\        nothing { }
-    \\        else { }
-    \\    }
-    \\A loop variable must be used; if it isn't needed write `for n {`.
-    \\
-    \\Operators: `+ - * / %`, `== != < <= > >=`, `and` / `&&`, `or` / `||`, `not` / `!`,
-    \\`& ^ << >>` (put them in parentheses next to other operators), `a orelse b` (the
-    \\value of a `?T`, or `b`; in parentheses next to other operators). `|` is not an
-    \\operator. Comparisons don't chain. Nothing converts by itself: `float(i)`,
-    \\`int(f)`, `str(x)`; `int` and `float` don't mix, except an integer literal where
-    \\a float is wanted. `+` joins two `str`: `"hp: " + str(hp)`. `==` works on
-    \\numbers, bool, str and enums, not on structs, unions or lists.
-    \\
-    \\Declarations (top level):
-    \\    MAX_HP :: 100;                   // constant; `int MAX_HP :: 100;`
-    \\    int turns = 0;                   // global variable
-    \\    enum Color { red, green }
-    \\    struct Hero {
-    \\        str name
-    \\        int hp = MAX_HP              // fields: one per line, no `;`
-    \\        [Item] bag
-    \\    }
-    \\    union Loot {
-    \\        int coins
-    \\        nothing
-    \\    }
-    \\Values: `Hero{ name: "Ayla", hp: 3 }` (fields with a default may be left out),
-    \\`hero.name`, `Color.red`, `Loot.coins(25)`, `Loot.nothing`, `[1, 2, 3]`, `[]`
-    \\(needs a declared type: `[int] xs = [];`), `xs[i]`, `null` (`?int x = null;`).
-    \\Something from a file imported as `abc` is written `abc.name`.
-    \\
-    \\Builtins:
-    \\- `print(a, b, ...)`: str, numbers, bool and enum values, separated by spaces.
-    \\- `len(x)` or `x.len` (list or str), `min(a, b)`, `max(a, b)`, `abs(x)`,
-    \\  `assert(cond)`, `float(i)`, `int(f)`, `str(x)`.
-    \\- Lists: `append(list, v)`, `insert(list, i, v)`, `remove(list, i)`, `pop(list)`,
-    \\  `clear(list)`, `reverse(list)`, `sort(list)`, `contains(list, v)` (bool),
-    \\  `find(list, v)` (`?int`). Those that change the list need a local or global
-    \\  list, not a parameter.
-    \\- Text: `contains(s, part)`, `starts_with(s, part)`, `ends_with(s, part)`,
-    \\  `find(s, part)` (`?int`), `slice(s, from, to)`, `split(s, sep)` (`[str]`),
-    \\  `join(parts, sep)`, `trim(s)`, `upper(s)`, `lower(s)`, `replace(s, old, new)`,
-    \\  `repeat(s, n)`, `to_int(s)` (`?int`), `to_float(s)` (`?float`).
-    \\- Files (those marked `!` can fail): `read_file(path)` (`!str`),
-    \\  `write_file(path, text)` (`!void`), `append_file(path, text)` (`!void`),
-    \\  `delete_file(path)` (`!void`), `file_exists(path)` (bool),
-    \\  `list_folder(path)` (`![str]`), `make_folder(path)` (`!void`),
-    \\  `delete_folder(path)` (`!void`).
-    \\
-;
+/// What a request holds, so the system prompt explains only that: a rule
+/// about something the request can't use is paid for and never read. A second
+/// try (the first didn't compile) gets everything.
+const Needs = struct {
+    /// FILLs inside a function
+    stmts: bool = false,
+    /// FILLs at the top level: they may declare anything
+    decls: bool = false,
+    /// a FILL that rewrites the code below it
+    about: bool = false,
+    mood: bool = false,
+    /// `$name` in a text
+    refs: bool = false,
+    /// function bodies shown as `{ ... }`
+    cut: bool = false,
+    /// the project has structs, enums, unions or classes
+    types: bool = false,
+    /// ... enums or unions: `match`
+    variants: bool = false,
+    /// ... classes: objects
+    objects: bool = false,
+    imports: bool = false,
+    /// the text is about files
+    files: bool = false,
+
+    const everything: Needs = .{ .refs = true, .stmts = true, .decls = true, .about = true, .mood = true, .cut = true, .types = true, .variants = true, .objects = true, .imports = true, .files = true };
+
+    fn of(file: ast.File, want: []const usize, user: []const u8, again: bool) Needs {
+        // code that was rejected: the whole description, whatever it may have missed
+        for (want) |i| if (sites.items[i].code != null) return everything;
+        if (again) return everything;
+        var n: Needs = .{};
+        for (want) |i| {
+            const s = sites.items[i];
+            if (s.func.len == 0) n.decls = true else n.stmts = true;
+            if (s.this_end > s.line) n.about = true;
+            if (std.mem.indexOfScalar(u8, s.text, '$') != null) n.refs = true;
+        }
+        n.mood = std.mem.indexOf(u8, user, "\nMood") != null;
+        n.cut = std.mem.indexOf(u8, user, cut_body) != null;
+        n.imports = ast.sources.len > 1;
+        for (file.types) |t| {
+            if (t.anon) continue;
+            n.types = true;
+            if (t.kind == .@"enum" or t.kind == .@"union") n.variants = true;
+            if (t.kind == .class) n.objects = true;
+        }
+        // new types can only come from a FILL at the top level
+        if (n.decls) {
+            n.types = true;
+            n.variants = true;
+            n.objects = true;
+        }
+        const lower = std.ascii.allocLowerString(u.gpa, user) catch u.oom();
+        for (file_words) |w| if (canon.mentionsWord(lower, w)) {
+            n.files = true;
+        };
+        if (std.mem.indexOf(u8, user, "_file(") != null or std.mem.indexOf(u8, user, "_folder(") != null) n.files = true;
+        return n;
+    }
+};
+
+/// Words that mean the code may want the file builtins.
+const file_words = [_][]const u8{
+    "file",   "files",  "folder", "folders",   "directory", "disk",  "save",  "saves", "saved", "load", "loads",
+    "loaded", "read",   "reads",  "write",     "writes",    "store", "stored", "log",  "path",  "persist",
+    "export", "import", "txt",    "highscore", "highscores",
+};
+
+/// What a function body that the FILLs don't need is shown as.
+const cut_body = "{ ... }";
+
+/// The rules for writing Yum, and the part of Yum this request can use.
+fn systemPrompt(n: Needs) []const u8 {
+    var s: u.Str = .empty;
+    u.put(&s,
+        \\You write Yum code. Yum is a small, strictly typed, C-like language. The compiler
+        \\yumc compiles exactly what you write, so it must be valid Yum and nothing else.
+        \\
+        \\You get a Yum project and FILLs: requests in plain language, each marked in the
+        \\code by a `>>> FILL n: text` line. You write the Yum code that does what it says.
+        \\
+    );
+    if (n.stmts) u.put(&s,
+        \\- A FILL inside a function is statements, which take the place of its line. They
+        \\  see the function's parameters, the locals declared above the line, and every
+        \\  global, constant, type and function of the project (in a method: the class's
+        \\  fields and methods by their bare names). No function or type declarations.
+        \\
+    );
+    if (n.about) u.put(&s,
+        \\- Code between the line and `<<< FILL n` is what the FILL is about ("make this
+        \\  faster"): what you write replaces the line and that code. Write the whole new
+        \\  version: change what the text asks and keep the rest.
+        \\
+    );
+    if (n.decls) u.put(&s,
+        \\- A FILL at the top level is declarations: functions, structs, enums, unions,
+        \\  classes, constants or globals. No `import`. Write `main` only if asked to.
+        \\
+    );
+    u.put(&s,
+        \\
+        \\Reply with exactly this for every FILL, and nothing else (no Markdown fences):
+        \\
+        \\=== FILL 1
+        \\<Yum code>
+        \\=== END
+        \\
+        \\Rules:
+        \\- Plain code only. Never write a `|`, `@`, `§` or `~` line, `explicit` or `law`.
+        \\  `//` comments are fine.
+        \\- Use what the project already has; call its functions instead of rewriting them.
+        \\- Do exactly what the text asks, no more.
+        \\
+    );
+    if (n.refs) u.put(&s, "- `$name` in a FILL's text is that exact variable, function or type of the project.\n");
+    if (n.cut) u.putf(&s, "- `{s}` is a function body left out to save space; you never need it.\n", .{cut_body});
+    if (n.mood) u.put(&s,
+        \\- When a FILL has a Mood, write it in that mood: names, messages and flavour fit
+        \\  it (the text still decides what it does).
+        \\
+    );
+    u.put(&s,
+        \\- Errors: a type mismatch, an ignored return value, an unknown name, and a local
+        \\  or parameter with the name of another local, parameter, global, function, type
+        \\  or (in a method) member. Warnings (avoid them): an unused local or parameter
+    );
+    u.put(&s, if (n.decls) ",\n  a method that never uses its object.\n" else ".\n");
+    u.put(&s,
+        \\
+        \\Yum in short:
+        \\
+        \\Statements end with `;`. Blocks use `{ }` and take no `;`. `else` goes on the line
+        \\of the closing brace: `} else {`, `} else if x {`. Conditions take no parentheses.
+        \\
+        \\Types: `int` (any integer), `i8 i16 i32 i64 u8 u16 u32 u64`, `float`, `bool`,
+        \\`str`, `[T]` (a list), `?T` (may be `null`), `!T` (a return type: can fail), and
+        \\the names of structs, enums, unions and classes.
+        \\
+        \\
+    );
+    if (n.decls) u.put(&s,
+        \\Functions: the return type comes first and is left out when nothing is returned;
+        \\`?` lets yumc work it out from what is returned.
+        \\    int add(int a, int b) {
+        \\        return a + b;
+        \\    }
+        \\    ? twice(int x) {
+        \\        x * 2;                       // the last line of a function returns its value
+        \\    }
+        \\    greet(str who, int times := 1) { // a default: calls may leave it out
+        \\        for times {
+        \\            print("Hello,", who);
+        \\        }
+        \\    }
+        \\Parameters are copies the function may change (`int x`); `int x::` can't be
+        \\changed. Defaults come last: `int x := 2` (changeable) or `int x :: 2`.
+        \\`return;` leaves a function that returns nothing. A function with a return type
+        \\returns a value on every path (`return v;`, or its value on the last line). A value
+        \\alone on any other line is an error. A function that calls one returning `!T` must
+        \\return `!T` itself.
+        \\
+        \\
+    ) else u.put(&s,
+        \\Functions: the return type comes first (`int add(int a, int b) {`); without one
+        \\nothing is returned, and `return;` leaves it. With one, every path returns a value:
+        \\`return v;`, or the value alone on the function's last line. A value alone on any
+        \\other line is an error. A parameter written `int x::` can't be changed. Only a
+        \\function that returns `!T` may call one that returns `!T`.
+        \\
+        \\
+    );
+    u.put(&s,
+        \\Locals: `x := 3;` (type inferred), `int x = 3;`, `int x;` (starts at its zero
+        \\value: 0, "", false, an empty list), `limit :: 10;` (a constant). Assign with
+        \\`=`, `+=`, `-=`, `*=`, `/=`, `%=`, `x++;`, `x--;`. Constants and loop variables
+        \\can't be assigned. `_ = f();` throws a value away. A call whose value is not used
+        \\is an error: bind it, return it or throw it away.
+        \\
+        \\Control flow:
+        \\    if hp <= 0 { ... } else if hp < 10 { ... } else { ... }
+        \\    if value := maybe { ... }        // maybe is a ?T; value is the T inside
+        \\    while hp > 0 { ... }             // `while true {` until `break;`
+        \\    for item in list { ... }
+        \\    for i, item in list { ... }      // i counts from 0
+        \\    for i in 0..n { ... }            // 0 to n - 1
+        \\    for 3 { ... }                    // repeat; no loop variable
+        \\    break;  continue;
+        \\
+    );
+    if (n.objects) u.put(&s, "    defer free node;                 // runs where the block ends\n");
+    if (n.variants) u.put(&s,
+        \\    match loot {                     // an enum or union value; every variant, or `else`
+        \\        coins(n) {                   // binds a union variant's value
+        \\            gold += n;
+        \\        }
+        \\        else {
+        \\        }
+        \\    }
+        \\A case's block is never on one line: `{` ends the case line and `}` has a line of its own.
+        \\
+    );
+    u.put(&s,
+        \\
+        \\Operators: `+ - * / %`, `== != < <= > >=`, `and` / `&&`, `or` / `||`, `not` / `!`,
+        \\`& ^ << >>` (put them in parentheses next to other operators), `a orelse b` (the
+        \\value of a `?T`, or `b`; in parentheses next to other operators). `|` is not an
+        \\operator. Comparisons don't chain. `int` and `float` don't mix (convert with
+        \\`float(i)` / `int(f)`), except an integer literal where a float is wanted. Two
+        \\different sized integers mix as a type that holds both (`i32(x)` says which).
+        \\`==` works on numbers, bool, str, enums and objects (the same object), not on
+        \\structs, unions or lists.
+        \\
+        \\Text: `"..."` or `'...'` (`\n`, `\t`, `\"`, `\'`); a string may go on over several
+        \\lines. Values written next to each other are joined into one string, with nothing
+        \\added between them, and numbers, bools and enums are written as text:
+        \\    print(hero.name " has " hp " hp");       // Ayla has 30 hp
+        \\    line := 'it said "run"' "!";
+        \\`a + b` also joins two `str`, and `str(x)` turns a value into text.
+        \\
+        \\
+    );
+    if (n.decls) u.put(&s,
+        \\Declarations (top level):
+        \\    MAX_HP :: 100;                   // constant; `int MAX_HP :: 100;`
+        \\    int turns = 0;                   // global variable
+        \\    enum Color { red, green }
+        \\    struct Hero {
+        \\        str name
+        \\        int hp = MAX_HP              // fields: one per line or comma separated, no `;`
+        \\        [Item] bag                   // lists start empty
+        \\    }
+        \\    struct Rect { int w, h }         // `h` is an int too
+        \\    union Loot {
+        \\        int coins
+        \\        nothing
+        \\    }
+        \\    class Monster {                  // a struct with methods; its values are objects
+        \\        str name
+        \\        int hp
+        \\        priv RAGE :: 3               // a class constant (`Monster.RAGE` outside); `priv`: only its methods
+        \\        hit(int dmg) {
+        \\            hp -= dmg;               // bare names are its fields and methods (self.hp)
+        \\        }
+        \\        bool dead() {
+        \\            hp <= 0;
+        \\        }
+        \\    }
+        \\
+    );
+    u.put(&s, "Values: ");
+    if (n.types) u.put(&s, "`Hero{ name: \"Ayla\", hp: 3 }` or by place `Rect{ 3, 4 }` (left-out fields\ntake their default or zero value), `hero.name`,\n");
+    if (n.variants) u.put(&s, "`Color.red` (an enum), `Loot.coins(25)` and `Loot.nothing` (a union),\n");
+    u.put(&s,
+        \\`[1, 2, 3]`, `[]` (needs a declared type: `[int] xs = [];`),
+        \\`xs[i]`, `null` (`?int x = null;`). A record is a struct made on the spot:
+        \\`r := {23, name: "x"};`, read as `r.name` or by place `r[0]`, `r[1]`.
+        \\
+    );
+    if (n.imports) u.put(&s, "Something from a file imported as `abc` is written `abc.name`.\n");
+    if (n.objects) u.put(&s,
+        \\
+        \\Objects (values of a class): `m := Monster{ name: "slime", hp: 9 };` makes one;
+        \\`m.hit(3)` calls a method. Passing or storing an object shares it (it is a
+        \\reference). An object that never leaves its block is freed by itself when the
+        \\block ends; `free m;` frees one by hand and `destroy m;` frees it and every
+        \\object it reaches.
+        \\
+    );
+    u.put(&s,
+        \\
+        \\Builtins:
+        \\- `print(a, b, ...)`: str, numbers, bool and enum values, separated by spaces.
+        \\- `input("> ")`: shows the text, waits for the player to type a line and returns
+        \\  it (a `str`, without the line break; "" when there is no more input).
+        \\  `input()` shows nothing. Turn it into a number with `to_int(s)` (`?int`).
+        \\- `len(x)` or `x.len` (list or str), `min(a, b)`, `max(a, b)`, `abs(x)`,
+        \\  `assert(cond)`, `float(i)`, `int(f)`, `str(x)`, `i32(x)` and the other sizes.
+        \\- Lists: `append(list, v)`, `insert(list, i, v)`, `remove(list, i)`, `pop(list)`,
+        \\  `clear(list)`, `reverse(list)`, `sort(list)`, `contains(list, v)` (bool),
+        \\  `find(list, v)` (`?int`).
+        \\- Text: `contains(s, part)`, `starts_with(s, part)`, `ends_with(s, part)`,
+        \\  `find(s, part)` (`?int`), `slice(s, from, to)`, `split(s, sep)` (`[str]`),
+        \\  `join(parts, sep)`, `trim(s)`, `upper(s)`, `lower(s)`, `replace(s, old, new)`,
+        \\  `repeat(s, n)`, `to_int(s)` (`?int`), `to_float(s)` (`?float`).
+        \\
+    );
+    if (n.files) u.put(&s,
+        \\- Files (those marked `!` can fail): `read_file(path)` (`!str`),
+        \\  `write_file(path, text)` (`!void`), `append_file(path, text)` (`!void`),
+        \\  `delete_file(path)` (`!void`), `file_exists(path)` (bool),
+        \\  `list_folder(path)` (`![str]`), `make_folder(path)` (`!void`),
+        \\  `delete_folder(path)` (`!void`).
+        \\
+    );
+    return s.items;
+}
 
 /// The `@` lines the AI is asked about now: those without code, and those
 /// whose code doesn't compile.
@@ -519,35 +709,214 @@ fn indented(out: *u.Str, code: []const u8) void {
     for (u.splitLines(code)) |l| u.putf(out, "    {s}\n", .{toWords(l)});
 }
 
+/// How one line of a source file is shown to the AI.
+const Shown = struct {
+    /// Not shown: a body that was left out, the rest of an `@ ( ... )`.
+    skip: bool = false,
+    /// Shown in place of the line (may be several lines).
+    sub: ?[]const u8 = null,
+    /// A line added under it.
+    after: ?[]const u8 = null,
+};
+
+fn indentOf(line: []const u8) []const u8 {
+    return line[0 .. line.len - std.mem.trimStart(u8, line, " \t").len];
+}
+
+/// The last line of the `@` at `view[at]`: itself, or where its `( ... )` closes.
+fn textEnd(view: []const []const u8, at: usize) usize {
+    const t = u.trim(view[at]);
+    const rest = if (t.len > 0) u.trim(t[1..]) else t;
+    if (rest.len == 0 or rest[0] != '(') return at;
+    var depth: i64 = 0;
+    var k = at;
+    while (k < view.len) : (k += 1) {
+        for (if (k == at) rest else view[k]) |ch| {
+            if (ch == '(') depth += 1 else if (ch == ')') depth -= 1;
+        }
+        if (depth <= 0) break;
+    }
+    return @min(k, view.len - 1);
+}
+
+/// The lines of code an `@` line changes (0-based, in its file); null when it changes none.
+const Span = struct { from: usize, to: usize };
+fn aboutSpan(s: Site, src: ast.Source, view: []const []const u8) ?Span {
+    if (s.this_end <= s.line) return null;
+    const from = textEnd(view, s.line - src.base - 1) + 1;
+    const to = @min(@as(usize, s.this_end - src.base - 1), view.len - 1);
+    return if (from <= to) .{ .from = from, .to = to } else null;
+}
+
+fn collectBinds(stmts: []const ast.Stmt, out: *std.ArrayList(ast.Bind)) void {
+    for (stmts) |st| switch (st) {
+        .bind => |b| if (!b.isDiscard()) u.append(ast.Bind, out, b),
+        .intent => |it| collectBinds(it.children, out),
+        .@"if" => |x| {
+            collectBinds(x.then, out);
+            if (x.else_body) |eb| collectBinds(eb, out);
+        },
+        .@"while" => |x| collectBinds(x.body, out),
+        .@"for" => |x| collectBinds(x.body, out),
+        .@"defer" => |x| collectBinds(x.body, out),
+        .match => |m| for (m.cases) |cs| collectBinds(cs.body, out),
+        else => {},
+    };
+}
+
+fn mentioned(view: []const []const u8, from: usize, to: usize, name: []const u8, except: usize) bool {
+    var k = from;
+    while (k <= to and k < view.len) : (k += 1) {
+        if (k != except and canon.mentionsWord(view[k], name)) return true;
+    }
+    return false;
+}
+
+fn putNames(out: *u.Str, names: []const []const u8) void {
+    for (names, 0..) |n, i| u.putf(out, "{s}`{s}`", .{ if (i > 0) ", " else "", n });
+}
+
+/// What the rest of the function expects of the code a FILL rewrites: the
+/// locals only that code uses (dropping one leaves it unused), and the locals
+/// it declares that the code after it needs.
+fn aboutNotes(out: *u.Str, file: ast.File, s: Site, src: ast.Source, view: []const []const u8, span: Span) void {
+    const f = file.findFn(s.func) orelse return;
+    if (f.line <= src.base or f.end_line < f.line) return;
+    const f_from: usize = f.line - src.base - 1;
+    const f_to: usize = @min(@as(usize, f.end_line - src.base - 1), view.len - 1);
+    var binds: std.ArrayList(ast.Bind) = .empty;
+    collectBinds(f.body, &binds);
+    var only: std.ArrayList([]const u8) = .empty;
+    var needed: std.ArrayList([]const u8) = .empty;
+    for (binds.items) |b| {
+        if (b.line <= src.base) continue;
+        const at: usize = b.line - src.base - 1;
+        if (at < span.from) {
+            if (!mentioned(view, span.from, span.to, b.name, at)) continue;
+            const before = mentioned(view, f_from, span.from - 1, b.name, at);
+            const later = mentioned(view, span.to + 1, f_to, b.name, at);
+            if (!before and !later) u.append([]const u8, &only, b.name);
+        } else if (at <= span.to) {
+            if (mentioned(view, span.to + 1, f_to, b.name, at)) u.append([]const u8, &needed, b.name);
+        }
+    }
+    if (only.items.len > 0) {
+        u.put(out, "Nothing else in the function uses ");
+        putNames(out, only.items);
+        u.put(out, ": a local your version leaves unused is a warning.\n");
+    }
+    if (needed.items.len > 0) {
+        u.put(out, "The code after it uses ");
+        putNames(out, needed.items);
+        u.put(out, ", declared in the code you rewrite: keep declaring them.\n");
+    }
+}
+
+/// The request: the project, with every `@` line to write marked where it is
+/// (`>>> FILL n`), then what there is to say about each. The code is sent
+/// once, without comments, line numbers or empty lines in a row, and a
+/// function that no FILL is in or names is its signature only.
 fn prompt(file: ast.File, d: ast.Diags, want: []const usize) []const u8 {
     var out: u.Str = .empty;
+    var notes: u.Str = .empty;
+    // the words the FILLs use: a function they name is shown whole
+    var words: u.Str = .empty;
+    for (want) |i| u.putf(&words, "{s}\n", .{sites.items[i].text});
+    for (ast.sources) |src| {
+        const view = parser.codeView(file.lines[src.base .. src.base + src.count]);
+        for (want) |i| {
+            const s = sites.items[i];
+            if (s.line <= src.base or s.line > src.base + src.count) continue;
+            if (aboutSpan(s, src, view)) |sp| for (view[sp.from .. sp.to + 1]) |l| u.putf(&words, "{s}\n", .{l});
+        }
+    }
     u.put(&out, "# The project\n");
-    for (ast.sources) |s| {
-        u.putf(&out, "\n## {s}\n", .{s.path});
-        for (file.lines[s.base .. s.base + s.count], 1..) |l, n| u.putf(&out, "{d:>4}  {s}\n", .{ n, toWords(std.mem.trimEnd(u8, l, " \t\r")) });
+    for (ast.sources) |src| {
+        const view = parser.codeView(file.lines[src.base .. src.base + src.count]);
+        if (view.len == 0) continue;
+        const shown = u.gpa.alloc(Shown, view.len) catch u.oom();
+        @memset(shown, .{});
+        for (file.fns) |f| {
+            if (f.line <= src.base or f.line > src.base + src.count or f.end_line > src.base + src.count) continue;
+            const at: usize = f.line - src.base - 1;
+            // `? name(...)`: the return type yumc worked out
+            var sig = view[at];
+            const body = std.mem.trimStart(u8, sig, " \t");
+            if (f.ret_type) |rt| if (!u.eql(rt, "?") and u.startsWith(body, "? ")) {
+                sig = u.fmt("{s}{s}{s}", .{ indentOf(sig), rt, body[1..] });
+                shown[at].sub = sig;
+            };
+            if (f.is_extern or f.end_line <= f.line) continue;
+            var near = canon.mentionsWord(words.items, f.method orelse f.name);
+            for (want) |i| {
+                const s = sites.items[i];
+                if (s.line >= f.line and s.line <= f.end_line) near = true;
+            }
+            if (near) continue;
+            const end: usize = f.end_line - src.base - 1;
+            // the signature may go over several lines: up to the one that opens the body
+            var open = at;
+            while (open < end and !u.endsWith(view[open], "{")) open += 1;
+            if (open >= end) continue;
+            shown[open].sub = u.fmt("{s} ... }}", .{if (open == at) sig else view[open]});
+            for (shown[open + 1 .. end + 1]) |*x| x.skip = true;
+        }
+        for (sites.items, 0..) |s, i| {
+            if (s.line <= src.base or s.line > src.base + src.count) continue;
+            const at: usize = s.line - src.base - 1;
+            const indent = indentOf(view[at]);
+            const text_end = textEnd(view, at);
+            const span = aboutSpan(s, src, view);
+            for (shown[at + 1 .. text_end + 1]) |*x| x.skip = true;
+            const n = if (std.mem.indexOfScalar(usize, want, i)) |k| k + 1 else {
+                // it has its code: that is what the program is here
+                const code = s.code orelse continue;
+                shown[at].sub = reindent(code, indent);
+                if (span) |sp| for (shown[sp.from .. sp.to + 1]) |*x| {
+                    x.skip = true;
+                };
+                continue;
+            };
+            shown[at].sub = u.fmt("{s}>>> FILL {d}: {s}", .{ indent, n, s.text });
+            if (span) |sp| shown[sp.to].after = u.fmt("{s}<<< FILL {d}", .{ indent, n });
+
+            // where it is and what it replaces is in the code; this is the rest
+            var note: u.Str = .empty;
+            if (span) |sp| aboutNotes(&note, file, s, src, view, sp);
+            const moods = moodsFor(file, s);
+            if (moods.len > 0) {
+                u.put(&note, "Mood (the `~` lines above it in its scope; what you write, and any text it shows, must fit it):\n");
+                for (moods) |m| u.putf(&note, "~ {s} {s}\n", .{ m.key, m.value });
+            }
+            const errs = errorsOf(s, d);
+            if (errs.len > 0) {
+                u.put(&note, "The code below was written for it, and the compiler rejects it. Write it again so that it compiles:\n");
+                indented(&note, s.code.?);
+                u.put(&note, "The compiler says:\n");
+                for (errs) |e| u.putf(&note, "- {s}\n", .{e});
+            }
+            if (note.items.len > 0) u.putf(&notes, "\n## FILL {d}\n{s}", .{ n, note.items });
+        }
+        u.putf(&out, "\n## {s}\n", .{src.path});
+        // an empty line is shown only between two lines of code
+        var gap = false;
+        var any = false;
+        for (view, shown) |l, x| {
+            if (x.skip) continue;
+            const text = x.sub orelse l;
+            if (text.len == 0) {
+                gap = any;
+                continue;
+            }
+            if (gap) u.put(&out, "\n");
+            gap = false;
+            any = true;
+            for (u.splitLines(text)) |part| u.putf(&out, "{s}\n", .{toWords(std.mem.trimEnd(u8, part, " \t\r"))});
+            if (x.after) |a| u.putf(&out, "{s}\n", .{a});
+        }
     }
-    var shown = false;
-    for (sites.items, 0..) |s, i| {
-        if (std.mem.indexOfScalar(usize, want, i) != null) continue;
-        if (!shown) u.put(&out, "\n# `@` lines that already have their code (part of the project)\n");
-        shown = true;
-        u.putf(&out, "\n{s}: @ {s}\n", .{ where(s), s.text });
-        indented(&out, s.code.?);
-    }
-    u.put(&out, "\n# To write\n");
-    for (want, 1..) |i, n| {
-        const s = sites.items[i];
-        if (s.func.len == 0) {
-            u.putf(&out, "\n## FILL {d}: {s}, at the top level (declarations)\n", .{ n, where(s) });
-        } else u.putf(&out, "\n## FILL {d}: {s}, in the function `{s}` (statements)\n", .{ n, where(s), s.func });
-        u.putf(&out, "@ {s}\n", .{s.text});
-        const errs = errorsOf(s, d);
-        if (errs.len == 0) continue;
-        u.put(&out, "\nThe code below was written for it, and the compiler rejects it. Write it again so that it compiles:\n");
-        indented(&out, s.code.?);
-        u.put(&out, "The compiler says:\n");
-        for (errs) |e| u.putf(&out, "- {s}\n", .{e});
-    }
+    if (notes.items.len > 0) u.putf(&out, "\n# About the FILLs\n{s}", .{notes.items});
+    if (want.len == 1) u.put(&out, "\nWrite FILL 1.\n") else u.putf(&out, "\nWrite FILL 1 to {d}.\n", .{want.len});
     return out.items;
 }
 
@@ -593,12 +962,13 @@ fn label(want: []const usize) []const u8 {
 pub fn dryRun(cfg: Config, file: ast.File, d: ast.Diags) void {
     const want = targets(d);
     const user = prompt(file, d, want);
+    const system = systemPrompt(Needs.of(file, want, user, false));
     u.print("{s} dry run: {s} would go to {s} first (~{s} tokens, of which ~{s} are the description of Yum). Their code is then compiled by yumc; run the build to see what the `|` lines cost.\n\n{s}\n", .{
         u.cyan("yumc:"),
         label(want),
         cfg.model,
-        backend.kilo((system_prompt.len + user.len) / 4),
-        backend.kilo(system_prompt.len / 4),
+        backend.kilo((system.len + user.len) / 4),
+        backend.kilo(system.len / 4),
         user,
     });
 }
@@ -610,11 +980,12 @@ pub fn ask(cfg: Config, file: ast.File, d: ast.Diags, again: bool) !void {
     const want = targets(d);
     if (want.len == 0) return;
     const effort = if (again or u.eql(cfg.first_effort, "off")) cfg.effort else cfg.first_effort;
+    const user = prompt(file, d, want);
     const reply = try backend.generate(cfg, .{
         .model = cfg.model,
         .effort = effort,
-        .system = system_prompt,
-        .user = prompt(file, d, want),
+        .system = systemPrompt(Needs.of(file, want, user, again)),
+        .user = user,
         .label = if (again) u.fmt("{s} again (the first try didn't compile)", .{label(want)}) else label(want),
     });
     const codes = parseReply(reply, want.len);
@@ -769,4 +1140,192 @@ test "the AI reads and writes words for `<-`, `X` and `U`" {
     try T.expectEqualStrings("    X // leave", fromWords("    break; // leave"));
     try T.expectEqualStrings("    U", fromWords("    continue;"));
     try T.expectEqualStrings("    returned := 1;", fromWords("    returned := 1;"));
+}
+
+// ---- the code goes into the source -------------------------------------------------
+
+/// Put the Yum code of every `@` line whose code compiles into the source
+/// file, in place of the line (all of `@ (` ... `)`), indented as it was.
+/// From then on it is code like any other: you read it and edit it where you
+/// wrote the `@`. Those entries leave `yum.fill` (the file goes when it is
+/// empty). Returns how many lines were replaced; the program must be loaded
+/// again when that isn't 0.
+pub fn inlineCode(d: ast.Diags) usize {
+    var done = u.gpa.alloc(bool, sites.items.len) catch u.oom();
+    @memset(done, false);
+    var n: usize = 0;
+    // file by file; within a file from the bottom up, so the lines above don't move
+    for (sites.items, 0..) |s0, first| {
+        if (done[first] or s0.code == null or errorsOf(s0, d).len > 0) continue;
+        const src = ast.sourceOf(s0.line) orelse continue;
+        const text = u.readFileOrNull(s0.file) orelse continue;
+        var lines: std.ArrayList([]const u8) = .empty;
+        var it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |l| u.append([]const u8, &lines, l);
+        var order: std.ArrayList(usize) = .empty;
+        for (sites.items, 0..) |s, i| {
+            if (done[i] or s.code == null or !u.eql(s.file, s0.file) or errorsOf(s, d).len > 0) continue;
+            u.append(usize, &order, i);
+        }
+        std.mem.sort(usize, order.items, {}, struct {
+            fn later(_: void, a: usize, b: usize) bool {
+                return sites.items[a].line > sites.items[b].line;
+            }
+        }.later);
+        var changed = false;
+        for (order.items) |i| {
+            done[i] = true;
+            const s = sites.items[i];
+            const at: usize = s.line - src.base - 1;
+            if (at >= lines.items.len) continue;
+            const line = lines.items[at];
+            const t = u.trim(line);
+            if (t.len == 0 or t[0] != '@') continue;
+            // `@ (` ... `)`: up to the line that closes it; and the code below it that it changes
+            var end = at;
+            if (s.this_end > s.line) end = @min(@as(usize, s.this_end - src.base - 1), lines.items.len - 1);
+            const rest = u.trim(t[1..]);
+            if (rest.len > 0 and rest[0] == '(') {
+                var depth: i64 = 0;
+                var k = at;
+                while (k < lines.items.len) : (k += 1) {
+                    const piece = if (k == at) rest else lines.items[k];
+                    for (piece) |ch| {
+                        if (ch == '(') depth += 1 else if (ch == ')') depth -= 1;
+                    }
+                    if (depth <= 0) break;
+                }
+                end = @max(end, @min(k, lines.items.len - 1));
+            }
+            const indent = line[0 .. line.len - std.mem.trimStart(u8, line, " \t").len];
+            const code = reindent(s.code.?, indent);
+            var next: std.ArrayList([]const u8) = .empty;
+            for (lines.items[0..at]) |l| u.append([]const u8, &next, l);
+            var cit = std.mem.splitScalar(u8, code, '\n');
+            while (cit.next()) |l| u.append([]const u8, &next, l);
+            for (lines.items[end + 1 ..]) |l| u.append([]const u8, &next, l);
+            lines = next;
+            sites.items[i].code = null; // no longer kept in yum.fill
+            changed = true;
+            n += 1;
+        }
+        if (changed) {
+            u.writeFile(s0.file, std.mem.join(u.gpa, "\n", lines.items) catch u.oom()) catch |e| {
+                u.print("{s} can't write {s}: {s}\n", .{ u.red("error:"), s0.file, @errorName(e) });
+                continue;
+            };
+        }
+    }
+    if (n == 0) return 0;
+    // what is left for yum.fill: the code that doesn't compile yet
+    var left = false;
+    for (sites.items) |s| {
+        if (s.code != null) left = true;
+    }
+    if (left) {
+        u.writeFile(path, storeText()) catch {};
+    } else std.Io.Dir.cwd().deleteFile(u.io, path) catch {};
+    entries = &.{};
+    loaded = false;
+    u.print("{s} the Yum code of {d} `@` line(s) is now in the source, where the `@` was\n", .{ u.cyan("yumc:"), n });
+    return n;
+}
+
+/// `code` with its common indentation replaced by `indent`.
+fn reindent(code: []const u8, indent: []const u8) []const u8 {
+    const body = std.mem.trim(u8, code, "\n");
+    var common: usize = std.math.maxInt(usize);
+    var it = std.mem.splitScalar(u8, body, '\n');
+    while (it.next()) |l| {
+        const lead = l.len - std.mem.trimStart(u8, l, " \t").len;
+        if (lead < l.len) common = @min(common, lead);
+    }
+    if (common == std.math.maxInt(usize)) common = 0;
+    var out: u.Str = .empty;
+    it = std.mem.splitScalar(u8, body, '\n');
+    var first = true;
+    while (it.next()) |l| {
+        if (!first) u.put(&out, "\n");
+        first = false;
+        if (u.trim(l).len == 0) continue;
+        u.put(&out, indent);
+        u.put(&out, l[@min(common, l.len)..]);
+    }
+    return out.items;
+}
+
+/// After `inlineCode`: a `~` line that is E053 now (no `|`, `@` or `§` after
+/// it) but wasn't before only shaped the `@` lines that just became code.
+/// It is turned into a comment, so the mood stays readable and the build
+/// doesn't fail on it. Returns how many lines changed.
+pub fn retireMoods(before: ast.Diags, after: ast.Diags) usize {
+    var n: usize = 0;
+    for (after.list.items) |x| {
+        if (!u.eql(x.code, "E053")) continue;
+        const was = for (before.list.items) |b| {
+            if (u.eql(b.code, "E053") and u.eql(b.msg, x.msg)) break true;
+        } else false;
+        if (was) continue;
+        const src = ast.sourceOf(x.line) orelse continue;
+        const text = u.readFileOrNull(src.path) orelse continue;
+        var lines: std.ArrayList([]const u8) = .empty;
+        var it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |l| u.append([]const u8, &lines, l);
+        const at: usize = x.line - src.base - 1;
+        if (at >= lines.items.len) continue;
+        const line = lines.items[at];
+        const lead = line.len - std.mem.trimStart(u8, line, " \t").len;
+        if (lead >= line.len or line[lead] != '~') continue;
+        lines.items[at] = u.fmt("{s}// {s}", .{ line[0..lead], line[lead..] });
+        u.writeFile(src.path, std.mem.join(u.gpa, "\n", lines.items) catch u.oom()) catch continue;
+        n += 1;
+    }
+    if (n > 0) u.print("{s} {d} `~` mood(s) only shaped those `@` lines and are now comments\n", .{ u.cyan("yumc:"), n });
+    return n;
+}
+
+/// The `~` moods that apply at an `@` line: the file's, then those above it
+/// in its function, in the blocks around it (a deeper one with the same key
+/// takes the place of an outer one).
+fn moodsFor(file: ast.File, s: Site) []const ast.Attr {
+    var out: std.ArrayList(ast.Attr) = .empty;
+    const src = ast.sourceOf(s.line);
+    for (file.attrs) |a| {
+        if (a.line < s.line and (src == null or ast.sourceOf(a.line) == null or ast.sourceOf(a.line).?.base == src.?.base)) put(&out, a);
+    }
+    if (s.func.len > 0) if (file.findFn(s.func)) |f| moodsIn(f.body, s.line, &out);
+    return out.items;
+}
+
+/// The moods of `stmts` above `line`, and of the block among them that holds it.
+fn moodsIn(stmts: []const ast.Stmt, line: u32, out: *std.ArrayList(ast.Attr)) void {
+    for (stmts, 0..) |st, i| {
+        if (st.line() >= line) break;
+        if (st == .attr) {
+            put(out, st.attr);
+            continue;
+        }
+        // the block that holds the line: the next statement starts after it
+        const next_line = if (i + 1 < stmts.len) stmts[i + 1].line() else std.math.maxInt(u32);
+        if (line >= next_line) continue;
+        switch (st) {
+            .@"if" => |f| {
+                moodsIn(f.then, line, out);
+                if (f.else_body) |eb| moodsIn(eb, line, out);
+            },
+            .@"while" => |w| moodsIn(w.body, line, out),
+            .@"for" => |f| moodsIn(f.body, line, out),
+            .intent => |it| moodsIn(it.children, line, out),
+            .match => |m| for (m.cases) |c| moodsIn(c.body, line, out),
+            else => {},
+        }
+    }
+}
+
+fn put(out: *std.ArrayList(ast.Attr), a: ast.Attr) void {
+    for (out.items) |*o| if (u.eql(o.key, a.key)) {
+        o.* = a;
+        return;
+    };
+    u.append(ast.Attr, out, a);
 }

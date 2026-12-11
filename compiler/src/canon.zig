@@ -94,6 +94,11 @@ pub fn signature(f: ast.Fn) []const u8 {
     for (f.params, 0..) |prm, i| {
         if (i > 0) u.put(&s, ", ");
         u.putf(&s, "{s} {s}", .{ prm.ty, prm.name });
+        // a plain parameter (and a method's `self`) adds nothing, so their hashes stay
+        const is_self = i == 0 and f.method != null;
+        if (prm.default) |dv| {
+            u.putf(&s, " {s} {s}", .{ if (prm.is_const) "::" else ":=", dv.text });
+        } else if (prm.is_const and !is_self) u.put(&s, "::");
     }
     u.put(&s, ")");
     return s.items;
@@ -188,6 +193,7 @@ pub const Printer = struct {
     fn stmt(pr: *Printer, s: ast.Stmt, depth: usize) void {
         switch (s) {
             .@"defer" => |d| {
+                if (d.auto) return;
                 pr.lineStart(0);
                 u.put(&pr.out, "defer");
                 pr.open(depth + 1);
@@ -237,8 +243,13 @@ pub const Printer = struct {
             .bind => |b| {
                 pr.lineStart(0);
                 if (b.ty) |t| u.putf(&pr.out, "{s} ", .{t});
-                const op = if (b.is_const) "::" else if (b.ty != null or b.isDiscard()) "=" else ":=";
-                u.putf(&pr.out, "{s} {s} {s}\n", .{ b.name, op, b.value.text });
+                if (b.zero) {
+                    // `Type name;`: starts at the zero value
+                    u.putf(&pr.out, "{s}\n", .{b.name});
+                } else {
+                    const op = if (b.is_const) "::" else if (b.ty != null or b.isDiscard()) "=" else ":=";
+                    u.putf(&pr.out, "{s} {s} {s}\n", .{ b.name, op, b.value.text });
+                }
             },
             .@"while" => |w| {
                 pr.lineStart(if (w.cond == .prose) w.line else 0);
@@ -253,6 +264,8 @@ pub const Printer = struct {
                     if (u.eql(f.name, "_") and u.eql(f.iter.text, "0")) {
                         u.putf(&pr.out, "for {s}", .{e.text});
                     } else u.putf(&pr.out, "for {s} in {s}..{s}", .{ f.name, f.iter.text, e.text });
+                } else if (f.index) |ix| {
+                    u.putf(&pr.out, "for {s}, {s} in {s}", .{ ix, f.name, f.iter.text });
                 } else u.putf(&pr.out, "for {s} in {s}", .{ f.name, f.iter.text });
                 pr.open(depth + 1);
                 pr.block(f.body, depth + 1);
@@ -316,7 +329,7 @@ pub fn fileText(file: ast.File, filler: []const []const u8, numbered: bool) []co
     var pr: Printer = .{ .filler = filler, .numbered = numbered };
     for (file.attrs) |a| pr.attr(a);
     for (file.consts) |k| u.put(&pr.out, constText(k));
-    for (file.types) |t| u.put(&pr.out, typeText(t));
+    for (file.types) |t| if (!t.anon) u.put(&pr.out, typeText(t));
     for (file.lets) |l| pr.let(l);
     for (file.fills) |f| u.putf(&pr.out, "@ {s}\n", .{stripFiller(f.text, filler)});
     if (file.attrs.len + file.lets.len + file.types.len + file.consts.len > 0) u.put(&pr.out, "\n");

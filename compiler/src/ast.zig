@@ -4,7 +4,9 @@ const u = @import("util.zig");
 
 pub const ExprKind = enum { string, int, float, boolean, null_lit, ident, call, binary, unary, field, struct_lit, list, index };
 
-/// `name: value` inside a struct literal.
+/// `name: value` inside a struct literal. A value given by position
+/// (`Hello{ "hi" }`) has the name "" until the checker names it after the
+/// field in that place.
 pub const FieldInit = struct { name: []const u8, value: Expr };
 
 pub const Expr = struct {
@@ -53,6 +55,11 @@ pub const Intent = struct {
     /// then compiles like any other code (fill.zig). It is only still in the
     /// tree while no Yum code has been written for it.
     fill: bool = false,
+    /// An `@` line written right above code ("make this playable"): that code,
+    /// up to the next empty line or the end of the block, is in `children`,
+    /// and what the AI writes takes its place too. The last line it takes;
+    /// 0 when it takes none.
+    this_end: u32 = 0,
 };
 
 /// `§ text`: a note to the AI at this spot (a "by the way"). Unlike a `|` line it
@@ -77,6 +84,9 @@ pub const Ret = struct {
     value: ?Expr,
     line: u32,
     col: u32,
+    /// A value alone on a line, without `<-`: on the last line of a function
+    /// it is what the function returns; anywhere else it does nothing (E012).
+    implicit: bool = false,
 };
 
 /// `import abc: abc.yum` or `import shapes: lib/shapes.yum`: a name, then a path
@@ -109,6 +119,10 @@ pub const Bind = struct {
     col: u32,
     /// Declared with `::`: can never be assigned.
     is_const: bool = false,
+    /// `Type name;`: no value given, so it starts at the type's zero value
+    /// (0, 0.0, false, "", `[]`, `null`, the first enum value, a struct of
+    /// defaults and zero values). `value` is then only a placeholder.
+    zero: bool = false,
 
     pub fn isDiscard(b: Bind) bool {
         return u.eql(b.name, "_");
@@ -191,6 +205,8 @@ pub const While = struct {
 pub const For = struct {
     /// Loop variable, or "_".
     name: []const u8,
+    /// `for i, item in list`: the item's index (an `int`, from 0).
+    index: ?[]const u8 = null,
     /// The list, the count, or the range start.
     iter: Expr,
     /// Range end, for `lo..hi`.
@@ -210,6 +226,9 @@ pub const Defer = struct {
     body: []const Stmt,
     line: u32,
     col: u32,
+    /// Added by yumc to free an object that never leaves its block
+    /// (autofree.zig): not in the source, so not in its canonical text.
+    auto: bool = false,
 };
 
 pub const Stmt = union(enum) {
@@ -250,6 +269,11 @@ pub const Param = struct {
     inferred: bool = false,
     line: u32,
     col: u32,
+    /// `int x::` or `int x :: 2`: the function can't change it. A parameter
+    /// without `::` is the function's own copy, which it may change.
+    is_const: bool = false,
+    /// `int x := 2` or `int x :: 2`: the value when a call leaves it out.
+    default: ?Expr = null,
 };
 
 pub const Fn = struct {
@@ -263,7 +287,8 @@ pub const Fn = struct {
     end_line: u32,
     /// `extern T name(...)`: a C function from the headers in `.yumconfig`. No body.
     is_extern: bool = false,
-    /// `priv`: only the file that declares it may use it.
+    /// `priv`: only the file that declares it may use it; for a method, only
+    /// the methods of its class.
     is_priv: bool = false,
     /// A method of a class: its own name (`heal`). The function is named
     /// `Class_name`, and its first parameter is `self`, the object.
@@ -306,6 +331,8 @@ pub const Field = struct {
     desc: ?[]const u8 = null,
     line: u32,
     col: u32,
+    /// `priv` inside a `class`: only the class's own methods may use it.
+    is_priv: bool = false,
 };
 
 pub const TypeDecl = struct {
@@ -320,6 +347,11 @@ pub const TypeDecl = struct {
     is_extern: bool = false,
     /// `priv`: only the file that declares it may use it.
     is_priv: bool = false,
+    /// A record: the type of a `{ 23, name: "x" }` literal, made by the
+    /// parser. Its fields' types come from the values (check.zig); a value
+    /// given by place is field `_0`, `_1`, ... and every field is also
+    /// reached by its place: `rec[1]`.
+    anon: bool = false,
 
     pub fn field(t: TypeDecl, name: []const u8) ?Field {
         for (t.fields) |f| if (u.eql(f.name, name)) return f;
@@ -337,6 +369,11 @@ pub const Const = struct {
     col: u32,
     /// `priv`: only the file that declares it may use it.
     is_priv: bool = false,
+    /// A constant of a class (`NAME :: value` inside `class Node { }`): the
+    /// class's name. `name` is then `Node_NAME`, and `member` is `NAME`. With
+    /// `is_priv`, only the class's own methods may use it.
+    owner: ?[]const u8 = null,
+    member: []const u8 = "",
 };
 
 pub const File = struct {
@@ -610,6 +647,9 @@ pub const file_builtins = [_]FileBuiltin{
     .{ .name = "delete_folder", .params = &.{"str"}, .ret = "!void" },
     .{ .name = "open_file", .params = &.{"str"}, .ret = "!void" },
     .{ .name = "open_folder", .params = &.{"str"}, .ret = "!void" },
+    // the console, not a file: `input("> ")` shows the text, then reads one line
+    // (without its line break; "" when there is no more input). `input()` shows nothing.
+    .{ .name = "input", .params = &.{"str"}, .ret = "str" },
 };
 
 pub fn findFileBuiltin(name: []const u8) ?FileBuiltin {
@@ -816,4 +856,192 @@ pub fn cStruct(file: File, td: TypeDecl) bool {
         if (k == .str or k == .void) return false;
     }
     return td.fields.len > 0;
+}
+
+// ---- names that code uses ----------------------------------------------------
+
+/// Does code in `stmts` use the name (read it, change it, call through it)?
+/// Prose and `explicit` code don't count: what the AI writes may or may not.
+/// A name that isn't used must still be touched in Zig (`_ = &x;`), which
+/// rejects unused locals.
+pub fn usesName(stmts: []const Stmt, name: []const u8) bool {
+    for (stmts) |s| if (stmtUses(s, name)) return true;
+    return false;
+}
+
+fn condUses(c: Cond, name: []const u8) bool {
+    return switch (c) {
+        .expr => |e| exprUses(e, name),
+        .prose => false,
+    };
+}
+
+fn stmtUses(s: Stmt, name: []const u8) bool {
+    return switch (s) {
+        .@"while" => |w| condUses(w.cond, name) or usesName(w.body, name),
+        .@"for" => |f| exprUses(f.iter, name) or (f.range_end != null and exprUses(f.range_end.?, name)) or usesName(f.body, name),
+        .@"break", .@"continue", .attr, .hint, .explicit => false,
+        .intent => |it| usesName(it.children, name),
+        .ret => |r| r.value != null and exprUses(r.value.?, name),
+        .call => |c| callUses(c, name),
+        .@"defer" => |d| usesName(d.body, name),
+        .law => |l| (l.expr != null and exprUses(l.expr.?, name)) or (l.given != null and exprUses(l.given.?, name)),
+        .bind => |b| !b.zero and exprUses(b.value, name),
+        .@"if" => |f| condUses(f.cond, name) or (f.unless != null and condUses(f.unless.?, name)) or usesName(f.then, name) or (f.else_body != null and usesName(f.else_body.?, name)),
+        .assign => |a| exprUses(a.target, name) or exprUses(a.value, name),
+        .match => |m| blk: {
+            if (exprUses(m.value, name)) break :blk true;
+            for (m.cases) |c| if (usesName(c.body, name)) break :blk true;
+            break :blk false;
+        },
+    };
+}
+
+fn callUses(c: Call, name: []const u8) bool {
+    if (c.recv) |rv| if (exprUses(rv.*, name)) return true;
+    for (c.args) |a| if (exprUses(a, name)) return true;
+    return false;
+}
+
+fn exprUses(e: Expr, name: []const u8) bool {
+    return switch (e.kind) {
+        .ident => u.eql(e.text, name),
+        .call => callUses(e.call.?.*, name),
+        .struct_lit => for (e.fields) |fi| {
+            if (exprUses(fi.value, name)) break true;
+        } else false,
+        .list => for (e.items) |it| {
+            if (exprUses(it, name)) break true;
+        } else false,
+        .binary, .unary, .index, .field => (e.lhs != null and exprUses(e.lhs.?.*, name)) or (e.rhs != null and exprUses(e.rhs.?.*, name)),
+        .string, .int, .float, .boolean, .null_lit => false,
+    };
+}
+
+// ---- mixing integer types -------------------------------------------------------
+
+/// The values an integer expression can have, as far as yumc can prove.
+pub const Range = struct { lo: i128, hi: i128 };
+
+/// All the values of an integer type (`int` is 64 bits).
+pub fn typeRange(t: []const u8) Range {
+    const b = canFailBase(t);
+    if (b.len >= 2 and (b[0] == 'u' or b[0] == 'i')) if (std.fmt.parseInt(u7, b[1..], 10)) |bits| {
+        if (b[0] == 'u') return .{ .lo = 0, .hi = (@as(i128, 1) << bits) - 1 };
+        return .{ .lo = -(@as(i128, 1) << (bits - 1)), .hi = (@as(i128, 1) << (bits - 1)) - 1 };
+    } else |_| {};
+    return typeRange("i64");
+}
+
+fn fitsRange(r: Range, t: []const u8) bool {
+    const tr = typeRange(t);
+    return r.lo >= tr.lo and r.hi <= tr.hi;
+}
+
+/// The type of a leaf of an expression, from whoever is asking (the checker or an emitter).
+pub const TypeOf = struct {
+    ctx: *anyopaque,
+    f: *const fn (ctx: *anyopaque, e: Expr) ?[]const u8,
+};
+
+/// What `e` can be: exact for literals and constants, worked out through
+/// `+ - * / %` and `-x`, and otherwise every value of its type.
+pub fn exprRange(file: File, e: Expr, tof: TypeOf) Range {
+    const clamp = std.math.maxInt(i64);
+    switch (e.kind) {
+        .int => {
+            const v = std.fmt.parseInt(i128, std.mem.trim(u8, e.text, "()"), 0) catch return typeRange("i64");
+            return .{ .lo = v, .hi = v };
+        },
+        .ident => if (findConst(file, e.text)) |k| if (k.value.kind == .int or k.value.kind == .unary or k.value.kind == .binary) {
+            return exprRange(file, k.value, tof);
+        },
+        .unary => if (u.eql(e.op, "-")) {
+            const r = exprRange(file, e.lhs.?.*, tof);
+            return .{ .lo = -r.hi, .hi = -r.lo };
+        },
+        .binary => {
+            const a = exprRange(file, e.lhs.?.*, tof);
+            const b = exprRange(file, e.rhs.?.*, tof);
+            if (u.eql(e.op, "+")) return .{ .lo = a.lo + b.lo, .hi = a.hi + b.hi };
+            if (u.eql(e.op, "-")) return .{ .lo = a.lo - b.hi, .hi = a.hi - b.lo };
+            if (u.eql(e.op, "*") and @max(@abs(a.lo), @abs(a.hi)) <= clamp and @max(@abs(b.lo), @abs(b.hi)) <= clamp) {
+                const ps = [_]i128{ a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi };
+                return .{ .lo = @min(@min(ps[0], ps[1]), @min(ps[2], ps[3])), .hi = @max(@max(ps[0], ps[1]), @max(ps[2], ps[3])) };
+            }
+            // `x % k` with k > 0: below k (and not below 0 for x that isn't)
+            if (u.eql(e.op, "%") and b.lo > 0) {
+                const k = b.hi - 1;
+                return .{ .lo = if (a.lo >= 0) 0 else -k, .hi = if (a.hi <= 0) 0 else k };
+            }
+            // `x / k` with k > 0: shrinks toward 0
+            if (u.eql(e.op, "/") and b.lo > 0) return .{ .lo = @divTrunc(a.lo, b.lo), .hi = @divTrunc(a.hi, b.lo) };
+        },
+        else => {},
+    }
+    if (tof.f(tof.ctx, e)) |t| if (isInt(t)) return typeRange(t);
+    return typeRange("i64");
+}
+
+/// Two different integer types in `l op r` (`u8 + i32`). If yumc can prove
+/// the result fits the smaller type, it is that type; otherwise it is the
+/// smallest type that holds every value of both (`i32` here) and `widened`
+/// says so, for a warning.
+pub const Mixed = struct { ty: []const u8, widened: bool };
+
+pub fn mixInts(file: File, op: []const u8, l: Expr, lt: []const u8, r: Expr, rt: []const u8, tof: TypeOf) Mixed {
+    const a = canFailBase(lt);
+    const b = canFailBase(rt);
+    if (unify(a, b)) |t| return .{ .ty = t, .widened = false };
+    const ar = typeRange(a);
+    const br = typeRange(b);
+    const narrow = if (ar.hi - ar.lo <= br.hi - br.lo) a else b;
+    const whole: Expr = .{ .kind = .binary, .op = op, .lhs = @constCast(&l), .rhs = @constCast(&r), .text = "" };
+    if (fitsRange(exprRange(file, whole, tof), narrow)) return .{ .ty = narrow, .widened = false };
+    const both: Range = .{ .lo = @min(ar.lo, br.lo), .hi = @max(ar.hi, br.hi) };
+    for ([_][]const u8{ "i8", "u8", "i16", "u16", "i32", "u32", "i64" }) |t| {
+        if (fitsRange(both, t)) return .{ .ty = t, .widened = true };
+    }
+    return .{ .ty = "i64", .widened = true };
+}
+
+// ---- records ----------------------------------------------------------------------
+
+/// Records made while a file is parsed (see TypeDecl.anon); parseAt takes them.
+pub var records: std.ArrayList(TypeDecl) = .empty;
+/// Numbers the records of the whole run, so files never share a name.
+pub var record_count: usize = 0;
+
+/// `rec[i]` on a record: the field in place `i` (a whole number written out).
+pub fn recordField(file: File, ty: []const u8, index: Expr) ?Field {
+    const td = findType(file, ty) orelse return null;
+    if (!td.anon or index.kind != .int) return null;
+    const i = std.fmt.parseInt(usize, index.text, 0) catch return null;
+    return if (i < td.fields.len) td.fields[i] else null;
+}
+
+/// Is there a line the AI writes or reads in these statements, or in the
+/// blocks inside them: `|` (also as a condition or a law), `@` or `§`?
+/// (What a `~` mood can shape.)
+pub fn hasAiLine(stmts: []const Stmt) bool {
+    for (stmts) |s| if (filledAt(s.line())) return true else switch (s) {
+        .intent, .hint => return true,
+        .law => |l| if (l.expr == null) return true,
+        .@"if" => |f| if (f.cond == .prose or (f.unless != null and f.unless.? == .prose) or hasAiLine(f.then) or (f.else_body != null and hasAiLine(f.else_body.?))) return true,
+        .@"while" => |w| if (w.cond == .prose or hasAiLine(w.body)) return true,
+        .@"for" => |f| if (hasAiLine(f.body)) return true,
+        .@"defer" => |d| if (hasAiLine(d.body)) return true,
+        .match => |m| for (m.cases) |c| if (hasAiLine(c.body)) return true,
+        else => {},
+    };
+    return false;
+}
+
+/// The lines of the `@` lines that were replaced by their Yum code in this
+/// load (fill.zig): what the AI wrote there still counts as AI-written for a
+/// `~` above it. The statements of that code carry the `@` line's number.
+pub var filled_lines: std.ArrayList(u32) = .empty;
+
+fn filledAt(line: u32) bool {
+    return std.mem.indexOfScalar(u32, filled_lines.items, line) != null;
 }

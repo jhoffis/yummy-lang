@@ -135,10 +135,23 @@ pub const Cx = struct {
     /// The type two numbers meet in: float if one is, else the specific
     /// integer type if one has one, else `int`.
     pub fn meet(cx: *Cx, l: ast.Expr, r: ast.Expr) []const u8 {
+        return cx.meetOp("+", l, r);
+    }
+
+    /// The type `l op r` is worked out in; two integer types follow ast.mixInts,
+    /// as the checker does.
+    pub fn meetOp(cx: *Cx, op: []const u8, l: ast.Expr, r: ast.Expr) []const u8 {
         const lt = baseType(cx.typeOf(l));
         const rt = baseType(cx.typeOf(r));
         if (isFloat(lt) or isFloat(rt)) return "float";
-        return ast.unify(lt, rt) orelse lt;
+        if (ast.unify(lt, rt)) |t| return t;
+        if (ast.isInt(lt) and ast.isInt(rt)) return ast.mixInts(cx.file, op, l, lt, r, rt, .{ .ctx = cx, .f = typeCb }).ty;
+        return lt;
+    }
+
+    fn typeCb(ctx: *anyopaque, e: ast.Expr) ?[]const u8 {
+        const cx: *Cx = @ptrCast(@alignCast(ctx));
+        return cx.typeOf(e);
     }
 
     /// Static type of an expression (the checker has already verified it).
@@ -171,7 +184,11 @@ pub const Cx = struct {
                 for (e.items[1..]) |it| el = ast.unify(el, cx.typeOf(it)) orelse el;
                 return u.fmt("[{s}]", .{el});
             },
-            .index => return elemOf(cx.typeOf(e.lhs.?.*)) orelse "int",
+            .index => {
+                const lt = cx.typeOf(e.lhs.?.*);
+                if (ast.recordField(cx.file, baseType(lt), e.rhs.?.*)) |f| return f.ty orelse "int";
+                return elemOf(lt) orelse "int";
+            },
             .call => {
                 const cl = e.call.?.*;
                 if (std.mem.indexOfScalar(u8, cl.name, '.')) |dot| return cl.name[0..dot];
@@ -195,7 +212,7 @@ pub const Cx = struct {
                     return if (rt.len > 1 and rt[0] == '?') rt else payloadOf(cx.typeOf(e.lhs.?.*));
                 }
                 if (u.eql(e.op, "+") and u.eql(baseType(cx.typeOf(e.lhs.?.*)), "str")) return "str";
-                if (isOp(e.op, &.{ "+", "-", "*", "/", "%", "&", "^" })) return cx.meet(e.lhs.?.*, e.rhs.?.*);
+                if (isOp(e.op, &.{ "+", "-", "*", "/", "%", "&", "^" })) return cx.meetOp(e.op, e.lhs.?.*, e.rhs.?.*);
                 if (isOp(e.op, &.{ "<<", ">>" })) return baseType(cx.typeOf(e.lhs.?.*));
                 return "bool";
             },
@@ -276,13 +293,28 @@ pub const Cx = struct {
                     const ft = if (td) |t| (if (t.field(f.name)) |fd| fd.ty else null) else null;
                     u.putf(&s, "{s} .{s} = {s}", .{ if (i > 0) "," else "", ident(f.name), if (ft) |t| cx.stored(f.value, t) else cx.expr(f.value) });
                 }
-                u.put(&s, if (e.fields.len > 0) " }" else "}");
+                // a field left out, without a default, starts at its zero value
+                var n = e.fields.len;
+                if (td) |t| for (t.fields) |fd| {
+                    const ft = fd.ty orelse continue;
+                    if (fd.default != null or isList(ft) or ft[0] == '?') continue;
+                    const given = for (e.fields) |f| {
+                        if (u.eql(f.name, fd.name)) break true;
+                    } else false;
+                    if (given) continue;
+                    u.putf(&s, "{s} .{s} = {s}", .{ if (n > 0) "," else "", ident(fd.name), zeroValue(cx.file, ft, 0) });
+                    n += 1;
+                };
+                u.put(&s, if (n > 0) " }" else "}");
                 // an object of a class lives on the heap until `free` or `destroy`
                 if (td != null and td.?.kind == .class) return u.fmt("yum_mem.new({s}, {s})", .{ e.op, s.items });
                 return s.items;
             },
             .list => return cx.listLit(e, null),
-            .index => return u.fmt("{s}.items[@intCast({s})]", .{ cx.expr(e.lhs.?.*), cx.expr(e.rhs.?.*) }),
+            .index => {
+                if (ast.recordField(cx.file, baseType(cx.typeOf(e.lhs.?.*)), e.rhs.?.*)) |f| return u.fmt("{s}.{s}", .{ cx.expr(e.lhs.?.*), ident(f.name) });
+                return u.fmt("{s}.items[@intCast({s})]", .{ cx.expr(e.lhs.?.*), cx.expr(e.rhs.?.*) });
+            },
             .call => return cx.call(e.call.?.*),
             .unary => {
                 const z = cx.expr(e.lhs.?.*);
@@ -318,7 +350,7 @@ pub const Cx = struct {
                 var r = cx.expr(re);
                 var float = false;
                 if (ast.isInt(lt) or isFloat(lt)) {
-                    const m = cx.meet(le, re);
+                    const m = cx.meetOp(op, le, re);
                     float = isFloat(m);
                     l = cx.exprAs(le, m);
                     r = cx.exprAs(re, m);
@@ -488,6 +520,18 @@ pub fn typesSection(cfg: Config, file: ast.File) []const u8 {
 
 /// The Zig behind the file builtins (`read_file`, ...), keyed by helper name.
 const fs_helpers = [_]struct { name: []const u8, code: []const u8 }{
+    .{ .name = "input", .code =
+    \\    var yum_in_buf: [4096]u8 = undefined;
+    \\    var yum_in: ?std.Io.File.Reader = null;
+    \\    pub fn input(yum_prompt: []const u8) []const u8 {
+    \\        // `print` writes to stderr, unbuffered: the prompt shows before the program waits
+    \\        std.debug.print("{s}", .{yum_prompt});
+    \\        if (yum_in == null) yum_in = std.Io.File.stdin().reader(yum_io(), &yum_in_buf);
+    \\        const yum_line = (yum_in.?.interface.takeDelimiter('\n') catch return "") orelse return "";
+    \\        const yum_text = std.mem.trimEnd(u8, yum_line, "\r");
+    \\        return yum_gpa.dupe(u8, yum_text) catch "";
+    \\    }
+    },
     .{ .name = "read_file", .code =
     \\    pub fn read_file(yum_path: []const u8) ![]const u8 {
     \\        return std.Io.Dir.cwd().readFileAlloc(yum_io(), yum_path, yum_gpa, .unlimited);
@@ -1086,6 +1130,7 @@ const Emitter = struct {
                         const payload = if (td) |t| (if (t.field(cs.name)) |v| v.ty else null) else null;
                         u.append(Var, &em.cx.scope, .{ .name = b, .ty = payload, .mutable = false });
                         em.line(depth + 1, u.fmt(".{s} => |{s}| {{", .{ ident(cs.name), ident(b) }));
+                        if (!ast.usesName(cs.body, b)) em.line(depth + 2, u.fmt("_ = &{s};", .{ident(b)}));
                     } else {
                         em.line(depth + 1, u.fmt(".{s} => {{", .{ident(cs.name)}));
                     }
@@ -1106,12 +1151,12 @@ const Emitter = struct {
             return;
         }
         const ty = baseType(b.ty orelse em.cx.typeOf(b.value));
-        const v = em.cx.stored(b.value, ty);
+        const v = if (b.zero) zeroValue(em.cx.file, ty, 0) else em.cx.stored(b.value, ty);
         const mut: ast.Mut = if (b.is_const) .never else ast.mutabilityOf(em.cx.file, rest, b.name, ty);
         u.append(Var, &em.cx.scope, .{ .name = b.name, .ty = ty, .mutable = mut != .never });
         em.line(depth, u.fmt("{s} {s}: {s} = {s};", .{ if (mut == .never) "const" else "var", ident(b.name), zigType(ty), v }));
-        // only prose mentions it: it may or may not change it
-        if (mut == .prose) em.line(depth, u.fmt("_ = &{s};", .{ident(b.name)}));
+        // only prose mentions it: it may or may not change it; or no code uses it, which Zig refuses
+        if (mut == .prose or !ast.usesName(rest, b.name)) em.line(depth, u.fmt("_ = &{s};", .{ident(b.name)}));
     }
 
     fn forStmt(em: *Emitter, f: ast.For, depth: usize) void {
@@ -1130,6 +1175,7 @@ const Emitter = struct {
             em.line(depth + 1, u.fmt("var {s}: {s} = {s};", .{ v, zigType(t), em.cx.exprAs(lo, t) }));
             em.line(depth + 1, u.fmt("while ({s} < yum_end{d}) : ({s} += 1) {{", .{ v, f.line, v }));
             if (!u.eql(f.name, "_")) u.append(Var, &em.cx.scope, .{ .name = f.name, .ty = t, .mutable = false });
+            if (!u.eql(f.name, "_") and !ast.usesName(f.body, f.name)) em.line(depth + 2, u.fmt("_ = &{s};", .{ident(f.name)}));
             em.block(f.body, depth + 2);
             em.line(depth + 1, "}");
             em.line(depth, "}");
@@ -1137,7 +1183,15 @@ const Emitter = struct {
         }
         const elem = elemOf(iter_type) orelse "int";
         if (!u.eql(f.name, "_")) u.append(Var, &em.cx.scope, .{ .name = f.name, .ty = elem, .mutable = false });
-        em.line(depth, u.fmt("for ({s}.items) |{s}| {{", .{ em.cx.expr(f.iter), if (u.eql(f.name, "_")) "_" else ident(f.name) }));
+        if (f.index) |ix| {
+            // `for i, item in list`: Zig counts in usize, Yum's index is an int
+            u.append(Var, &em.cx.scope, .{ .name = ix, .ty = "int", .mutable = false });
+            em.line(depth, u.fmt("for ({s}.items, 0..) |{s}, yum_ix{d}| {{", .{ em.cx.expr(f.iter), if (u.eql(f.name, "_")) "_" else ident(f.name), f.line }));
+            em.line(depth + 1, u.fmt("const {s}: i64 = @intCast(yum_ix{d});", .{ ident(ix), f.line }));
+            if (!ast.usesName(f.body, ix)) em.line(depth + 1, u.fmt("_ = &{s};", .{ident(ix)}));
+        } else em.line(depth, u.fmt("for ({s}.items) |{s}| {{", .{ em.cx.expr(f.iter), if (u.eql(f.name, "_")) "_" else ident(f.name) }));
+        // a loop variable no code uses (Zig refuses an unused capture)
+        if (!u.eql(f.name, "_") and !ast.usesName(f.body, f.name)) em.line(depth + 1, u.fmt("_ = &{s};", .{ident(f.name)}));
         em.block(f.body, depth + 1);
         em.line(depth, "}");
     }
@@ -1202,13 +1256,23 @@ pub fn takesArgs(f: ast.Fn) bool {
     return u.eql(f.name, "main") and f.params.len == 1;
 }
 
+/// Does the function change this parameter (`int x` without `::`)? A Zig
+/// parameter is a constant, so such a one arrives as `yum_p_x` and the
+/// function starts with `var x = yum_p_x;`.
+fn changedParam(file: ast.File, f: ast.Fn, p: ast.Param) ast.Mut {
+    if (p.is_const or f.is_extern or takesArgs(f)) return .never;
+    return ast.mutabilityOf(file, f.body, p.name, p.ty);
+}
+
 pub fn signature(file: ast.File, f: ast.Fn) []const u8 {
-    _ = file;
     // the system calls main: it gets the process, and yumc makes `args` from that
     if (takesArgs(f)) return u.fmt("pub fn main(yum_init: std.process.Init) {s}", .{zigType(f.ret_type orelse "void")});
     var s: u.Str = .empty;
     u.putf(&s, "pub fn {s}(", .{ident(f.name)});
-    for (f.params, 0..) |p, i| u.putf(&s, "{s}{s}: {s}", .{ if (i > 0) ", " else "", ident(p.name), zigType(p.ty) });
+    for (f.params, 0..) |p, i| {
+        const name = if (changedParam(file, f, p) != .never) u.fmt("yum_p_{s}", .{p.name}) else ident(p.name);
+        u.putf(&s, "{s}{s}: {s}", .{ if (i > 0) ", " else "", name, zigType(p.ty) });
+    }
     u.putf(&s, ") {s}", .{zigType(f.ret_type orelse "void")});
     return s.items;
 }
@@ -1216,13 +1280,27 @@ pub fn signature(file: ast.File, f: ast.Fn) []const u8 {
 /// Compile one function. Its holes are numbered `NAME.1`, `NAME.2`, ...
 pub fn compileFn(file: ast.File, f: ast.Fn, filler: []const []const u8) Compiled {
     var em: Emitter = .{ .cx = .{ .file = file, .f = f }, .filler = filler };
-    for (f.params) |p| u.append(Var, &em.cx.scope, .{ .name = p.name, .ty = p.ty, .mutable = false });
+    for (f.params) |p| u.append(Var, &em.cx.scope, .{ .name = p.name, .ty = p.ty, .mutable = changedParam(file, f, p) != .never });
     em.line(0, u.fmt("// yum:L{d}", .{f.line}));
     em.line(0, u.fmt("{s} {{", .{signature(file, f)}));
     if (f.is_extern) {
         externBody(&em, file, f);
         em.line(0, "}");
         return .{ .skeleton = em.out.items, .holes = &.{} };
+    }
+    // a parameter no code uses (Zig refuses an unused parameter)
+    if (!takesArgs(f)) for (f.params) |p| {
+        if (changedParam(file, f, p) == .never and !ast.usesName(f.body, p.name)) em.line(1, u.fmt("_ = &{s};", .{ident(p.name)}));
+    };
+    // the parameters the function changes are its own copies
+    for (f.params) |p| {
+        const mut = changedParam(file, f, p);
+        if (mut == .never) continue;
+        // a list is a value: the function changes its own copy, not the caller's
+        const from = if (isList(p.ty)) u.fmt("yum_p_{s}.clone(std.heap.page_allocator) catch @panic(\"out of memory\")", .{p.name}) else u.fmt("yum_p_{s}", .{p.name});
+        em.line(1, u.fmt("var {s}: {s} = {s};", .{ ident(p.name), zigType(p.ty), from }));
+        // only prose mentions it: it may or may not change it
+        if (mut == .prose) em.line(1, u.fmt("_ = &{s};", .{ident(p.name)}));
     }
     if (takesArgs(f)) {
         // the arguments after the program's own name, as a Yum list of strings (one line:
@@ -1627,6 +1705,82 @@ test "main(args)" {
         if (u.eql(it.code, "E035")) found = true;
     }
     try T.expect(found);
+}
+
+
+test "parameters: changed copies, constants and defaults" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    u.gpa = arena.allocator();
+    const T = std.testing;
+    const parser = @import("parser.zig");
+    const check = @import("check.zig");
+    const src =
+        \\int scale(int x::, int by := 10, int plus :: 1) {
+        \\    by += 1;
+        \\    <- x * by + plus;
+        \\}
+        \\main {
+        \\    print(scale(2));
+        \\}
+        \\
+    ;
+    var d: ast.Diags = .{};
+    const file = parser.parse("t.yum", src, &d);
+    check.check(file, .{}, &d);
+    try T.expectEqual(@as(usize, 0), d.errorCount());
+    const ps = file.fns[0].params;
+    try T.expect(ps[0].is_const and ps[0].default == null);
+    try T.expect(!ps[1].is_const and ps[1].default != null);
+    try T.expect(ps[2].is_const and ps[2].default != null);
+    // the call gets the left-out defaults
+    const call = file.fns[1].body[0].call;
+    try T.expectEqual(@as(usize, 3), call.args[0].call.?.args.len);
+    // only the parameter that changes becomes a `var` copy
+    const c = compileFn(file, file.fns[0], &.{});
+    try T.expect(std.mem.indexOf(u8, c.skeleton, "pub fn scale(x: i64, yum_p_by: i64, plus: i64) i64 {") != null);
+    try T.expect(std.mem.indexOf(u8, c.skeleton, "var by: i64 = yum_p_by;") != null);
+
+    // changing a `::` parameter is E024
+    var d2: ast.Diags = .{};
+    const bad = parser.parse("t.yum", "int f(int x::) {\n    x += 1;\n    <- x;\n}\nmain {\n    print(f(1));\n}\n", &d2);
+    check.check(bad, .{}, &d2);
+    var found = false;
+    for (d2.list.items) |it| {
+        if (u.eql(it.code, "E024")) found = true;
+    }
+    try T.expect(found);
+}
+
+
+test "a local without a value starts at the zero value" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    u.gpa = arena.allocator();
+    const T = std.testing;
+    const parser = @import("parser.zig");
+    const check = @import("check.zig");
+    const src =
+        \\int f() {
+        \\    int total;
+        \\    str name;
+        \\    total += 2;
+        \\    print(name);
+        \\    <- total;
+        \\}
+        \\main {
+        \\    print(f());
+        \\}
+        \\
+    ;
+    var d: ast.Diags = .{};
+    const file = parser.parse("t.yum", src, &d);
+    check.check(file, .{}, &d);
+    try T.expectEqual(@as(usize, 0), d.errorCount());
+    try T.expect(file.fns[0].body[0].bind.zero);
+    const c = compileFn(file, file.fns[0], &.{});
+    try T.expect(std.mem.indexOf(u8, c.skeleton, "var total: i64 = 0;") != null);
+    try T.expect(std.mem.indexOf(u8, c.skeleton, "const name: []const u8 = \"\";") != null);
 }
 
 /// `line` without the `// L<n>` tag of its Yum line (see `Emitter.mark`).

@@ -59,7 +59,7 @@ const c_keywords = [_][]const u8{
     // <stdlib.h>
     "abort",     "atexit",   "atof",      "atoi",     "atol",     "bsearch",  "calloc",   "div",       "exit",      "free",
     "getenv",    "labs",     "ldiv",      "malloc",   "qsort",    "rand",     "realloc",  "srand",     "strtod",    "strtol",
-    "system",    "abs",      "random",    "srandom",  "setenv",   "mktemp",
+    "system",    "abs",      "random",    "srandom",  "setenv",   "mktemp",    "mkdir",
     // <stdio.h>
     "printf",    "fprintf",  "sprintf",   "snprintf", "scanf",    "puts",     "putchar",  "getchar",   "gets",      "fopen",
     "fclose",    "fread",    "fwrite",    "fgets",    "fputs",    "fflush",   "remove",   "rename",    "tmpfile",   "perror",
@@ -450,6 +450,7 @@ pub const Cx = struct {
             .index => {
                 const base = e.lhs.?.*;
                 const b = cx.expr(base);
+                if (ast.recordField(cx.z.file, baseType(cx.typeOf(base)), e.rhs.?.*)) |f| return u.fmt("({s}).{s}", .{ b, f.name });
                 // the bounds are checked when the list can be named twice without running anything twice
                 if (simple(base)) return u.fmt("{s}.items[yum_at({s}, {s}.len, {s})]", .{ b, cx.expr(e.rhs.?.*), b, cx.where() });
                 return u.fmt("({s}).items[{s}]", .{ b, cx.expr(e.rhs.?.*) });
@@ -513,7 +514,7 @@ pub const Cx = struct {
                     const rt = baseType(cx.typeOf(re));
                     // integers of different types: compared and combined as the type they meet in
                     if (ast.isInt(rt) and !u.eql(lt, rt)) {
-                        const m = cx.z.meet(le, re);
+                        const m = cx.z.meetOp(op, le, re);
                         if (isOp(op, &.{ "==", "!=", "<", "<=", ">", ">=" })) {
                             l = u.fmt("(int64_t)({s})", .{l});
                             r = u.fmt("(int64_t)({s})", .{r});
@@ -526,7 +527,7 @@ pub const Cx = struct {
                 }
                 // dividing by zero stops the program with the Yum line, as an index outside a list does
                 if (isOp(op, &.{ "/", "%" }) and ast.isInt(lt) and ast.isInt(baseType(cx.typeOf(re))) and !(re.kind == .int and !u.eql(re.text, "0"))) {
-                    const m = cx.z.meet(le, re);
+                    const m = cx.z.meetOp(op, le, re);
                     if (!u.eql(m, "u64")) return u.fmt("(({s})yum_{s}({s}, {s}, {s}))", .{ cx.ct(m), if (u.eql(op, "/")) "div" else "rem", l, r, cx.where() });
                 }
                 return u.fmt("({s} {s} {s})", .{ l, op, r });
@@ -1033,7 +1034,7 @@ const Emitter = struct {
             return;
         }
         const ty = baseType(b.ty orelse em.cx.typeOf(b.value));
-        const v = em.cx.stored(b.value, ty);
+        const v = if (b.zero) zeroExpr(em.cx.z.file, ty, 0) else em.cx.stored(b.value, ty);
         em.flush(depth);
         u.append(emit.Var, &em.cx.z.scope, .{ .name = b.name, .ty = ty, .mutable = !b.is_const });
         em.line(depth, u.fmt("{s} = {s};", .{ decl(em.cx.ct(ty), ident(b.name)), v }));
@@ -1068,6 +1069,11 @@ const Emitter = struct {
                 u.append(emit.Var, &em.cx.z.scope, .{ .name = fo.name, .ty = elem, .mutable = false });
                 em.line(depth + 2, u.fmt("{s} = yum_it{d}.items[yum_k{d}];", .{ decl(em.cx.ct(elem), ident(fo.name)), fo.line, fo.line }));
                 em.line(depth + 2, u.fmt("(void){s};", .{ident(fo.name)}));
+            }
+            if (fo.index) |ix| {
+                u.append(emit.Var, &em.cx.z.scope, .{ .name = ix, .ty = "int", .mutable = false });
+                em.line(depth + 2, u.fmt("int64_t {s} = yum_k{d};", .{ ident(ix), fo.line }));
+                em.line(depth + 2, u.fmt("(void){s};", .{ident(ix)}));
             }
         }
         em.blockIn(fo.body, depth + 2, true);
@@ -1155,8 +1161,13 @@ pub fn compileFn(file: ast.File, f: ast.Fn, filler: []const []const u8) Compiled
         em.line(0, u.fmt("// extern {s}: a C function, declared by the headers in .yumconfig", .{f.name}));
         return .{ .skeleton = em.out.items, .holes = &.{} };
     }
-    for (f.params) |p| u.append(emit.Var, &em.cx.z.scope, .{ .name = p.name, .ty = p.ty, .mutable = false });
+    for (f.params) |p| u.append(emit.Var, &em.cx.z.scope, .{ .name = p.name, .ty = p.ty, .mutable = !p.is_const });
     em.line(0, u.fmt("{s} {{", .{signature(file, f)}));
+    // a list is a value: a function that changes a list parameter changes its own copy
+    if (!takesArgs(f)) for (f.params) |p| {
+        if (p.is_const or !isList(p.ty) or ast.mutabilityOf(file, f.body, p.name, p.ty) == .never) continue;
+        em.line(1, u.fmt("{s} = YUM_CLONE({s});", .{ ident(p.name), ident(p.name) }));
+    };
     if (takesArgs(f)) {
         use("[str]");
         const name = ident(f.params[0].name);
@@ -1483,17 +1494,36 @@ const runtime =
     \\#include <stdlib.h>
     \\#include <string.h>
     \\#include <time.h>
+    \\#ifdef _WIN32
+    \\#include <direct.h>
+    \\#define yum_mkdir(yum_p) _mkdir(yum_p)
+    \\#else
+    \\#include <sys/stat.h>
+    \\#define yum_mkdir(yum_p) mkdir(yum_p, 0777)
+    \\#endif
     \\
     \\static int yum_err;
     \\static const char *yum_err_msg = "";
-    \\static inline _Noreturn void yum_panic(const char *yum_msg) { fflush(stdout); fprintf(stderr, "%s\n", yum_msg); abort(); }
-    \\static inline int yum_exit(const char *yum_where) { fflush(stdout); fprintf(stderr, "%serror: %s\n", yum_where, yum_err_msg); return 1; }
+    \\/* a crash is kept in .yumc-errors/ for `yumc fix` (not when the laws run) */
+    \\static inline void yum_report(const char *yum_a, const char *yum_b) {
+    \\#ifndef YUM_TEST
+    \\    yum_mkdir(".yumc-errors");
+    \\    char yum_path[80];
+    \\    snprintf(yum_path, sizeof yum_path, ".yumc-errors/crash-%lld-%ld.txt", (long long)time(NULL), (long)clock());
+    \\    FILE *yum_f = fopen(yum_path, "a");
+    \\    if (!yum_f) return;
+    \\    fprintf(yum_f, "yumc crash report\ntime: %lld\ntarget: c\nmessage: %s%s\nend\n", (long long)time(NULL), yum_a, yum_b);
+    \\    fclose(yum_f);
+    \\#endif
+    \\}
+    \\static inline _Noreturn void yum_panic(const char *yum_msg) { fflush(stdout); fprintf(stderr, "%s\n", yum_msg); yum_report(yum_msg, ""); abort(); }
+    \\static inline int yum_exit(const char *yum_where) { fflush(stdout); fprintf(stderr, "%serror: %s\n", yum_where, yum_err_msg); yum_report(yum_where, yum_err_msg); return 1; }
     \\static inline void *yum_grow(void *yum_p, size_t yum_bytes) { void *yum_q = realloc(yum_p, yum_bytes ? yum_bytes : 1); if (!yum_q) yum_panic("out of memory"); return yum_q; }
     \\static inline void *yum_copy(const void *yum_src, size_t yum_bytes) { void *yum_q = yum_grow(NULL, yum_bytes); memcpy(yum_q, yum_src, yum_bytes); return yum_q; }
     \\static inline const char *yum_text(const char *yum_p) { return yum_p ? yum_p : ""; }
     \\/* append(list, value): the list grows by doubling and is never freed */
     \\#define YUM_PUSH(yum_list, ...) do { __typeof__(*(yum_list).items) yum_pv = (__VA_ARGS__); if ((yum_list).len == (yum_list).cap) { (yum_list).cap = (yum_list).cap ? (yum_list).cap * 2 : 8; (yum_list).items = yum_grow((yum_list).items, (size_t)(yum_list).cap * sizeof *(yum_list).items); } (yum_list).items[(yum_list).len++] = yum_pv; } while (0)
-    \\static inline int64_t yum_at(int64_t yum_i, int64_t yum_len, const char *yum_where) { if (yum_i < 0 || yum_i >= yum_len) { fflush(stdout); fprintf(stderr, "%sindex %lld is outside a list of %lld\n", yum_where, (long long)yum_i, (long long)yum_len); abort(); } return yum_i; }
+    \\static inline int64_t yum_at(int64_t yum_i, int64_t yum_len, const char *yum_where) { if (yum_i < 0 || yum_i >= yum_len) { char yum_m[96]; snprintf(yum_m, sizeof yum_m, "index %lld is outside a list of %lld", (long long)yum_i, (long long)yum_len); fflush(stdout); fprintf(stderr, "%s%s\n", yum_where, yum_m); yum_report(yum_where, yum_m); abort(); } return yum_i; }
     \\/* the list builtins: remove, insert, pop, reverse, sort, contains, find */
     \\#define YUM_REMOVE(yum_list, yum_where, yum_index) do { int64_t yum_ri = yum_at((yum_index), (yum_list).len, yum_where); memmove(&(yum_list).items[yum_ri], &(yum_list).items[yum_ri + 1], (size_t)((yum_list).len - yum_ri - 1) * sizeof *(yum_list).items); (yum_list).len--; } while (0)
     \\#define YUM_INSERT(yum_list, yum_where, yum_index, ...) do { __typeof__(*(yum_list).items) yum_iv = (__VA_ARGS__); int64_t yum_ii = (yum_index); if (yum_ii != (yum_list).len) yum_at(yum_ii, (yum_list).len, yum_where); if ((yum_list).len == (yum_list).cap) { (yum_list).cap = (yum_list).cap ? (yum_list).cap * 2 : 8; (yum_list).items = yum_grow((yum_list).items, (size_t)(yum_list).cap * sizeof *(yum_list).items); } memmove(&(yum_list).items[yum_ii + 1], &(yum_list).items[yum_ii], (size_t)((yum_list).len - yum_ii) * sizeof *(yum_list).items); (yum_list).items[yum_ii] = yum_iv; (yum_list).len++; } while (0)
@@ -1512,8 +1542,8 @@ const runtime =
     \\static inline const char *yum_float(double yum_x) { char *yum_b = yum_grow(NULL, 48); double yum_m = fabs(yum_x); int yum_fixed = yum_m == 0 || (yum_m >= 1e-5 && yum_m < 1e15); for (int yum_p = yum_fixed ? 0 : 1; yum_p <= 17; yum_p++) { snprintf(yum_b, 48, yum_fixed ? "%.*f" : "%.*g", yum_p, yum_x); if (strtod(yum_b, NULL) == yum_x) break; } return yum_b; }
     \\static inline const char *yum_int_text(int64_t yum_x) { char *yum_b = yum_grow(NULL, 24); snprintf(yum_b, 24, "%lld", (long long)yum_x); return yum_b; }
     \\static inline const char *yum_uint_text(uint64_t yum_x) { char *yum_b = yum_grow(NULL, 24); snprintf(yum_b, 24, "%llu", (unsigned long long)yum_x); return yum_b; }
-    \\static inline int64_t yum_div(int64_t yum_a, int64_t yum_b, const char *yum_where) { if (yum_b == 0) { fflush(stdout); fprintf(stderr, "%sdivision by zero\n", yum_where); abort(); } return yum_b == -1 ? (int64_t)(0 - (uint64_t)yum_a) : yum_a / yum_b; }
-    \\static inline int64_t yum_rem(int64_t yum_a, int64_t yum_b, const char *yum_where) { if (yum_b == 0) { fflush(stdout); fprintf(stderr, "%sdivision by zero\n", yum_where); abort(); } return yum_b == -1 ? 0 : yum_a % yum_b; }
+    \\static inline int64_t yum_div(int64_t yum_a, int64_t yum_b, const char *yum_where) { if (yum_b == 0) { fflush(stdout); fprintf(stderr, "%sdivision by zero\n", yum_where); yum_report(yum_where, "division by zero"); abort(); } return yum_b == -1 ? (int64_t)(0 - (uint64_t)yum_a) : yum_a / yum_b; }
+    \\static inline int64_t yum_rem(int64_t yum_a, int64_t yum_b, const char *yum_where) { if (yum_b == 0) { fflush(stdout); fprintf(stderr, "%sdivision by zero\n", yum_where); yum_report(yum_where, "division by zero"); abort(); } return yum_b == -1 ? 0 : yum_a % yum_b; }
     \\static inline int64_t yum_min_i(int64_t yum_a, int64_t yum_b) { return yum_a < yum_b ? yum_a : yum_b; }
     \\static inline int64_t yum_max_i(int64_t yum_a, int64_t yum_b) { return yum_a > yum_b ? yum_a : yum_b; }
     \\static inline int64_t yum_abs_i(int64_t yum_a) { return yum_a < 0 ? -yum_a : yum_a; }
@@ -1628,6 +1658,20 @@ const fs_runtime =
     \\    sprintf(yum_m, "%s: %s", yum_what, yum_path);
     \\    yum_err = 1;
     \\    yum_err_msg = yum_m;
+    \\}
+    \\static inline const char *yum_fs_input(const char *yum_prompt) {
+    \\    fputs(yum_prompt, stdout);
+    \\    fflush(stdout);
+    \\    size_t yum_len = 0, yum_cap = 128;
+    \\    char *yum_buf = yum_grow(NULL, yum_cap);
+    \\    int yum_ch;
+    \\    while ((yum_ch = getchar()) != EOF && yum_ch != '\n') {
+    \\        if (yum_len + 1 >= yum_cap) { yum_cap *= 2; yum_buf = yum_grow(yum_buf, yum_cap); }
+    \\        yum_buf[yum_len++] = (char)yum_ch;
+    \\    }
+    \\    if (yum_len > 0 && yum_buf[yum_len - 1] == '\r') yum_len--;
+    \\    yum_buf[yum_len] = 0;
+    \\    return yum_buf;
     \\}
     \\static inline const char *yum_fs_read_file(const char *yum_path) {
     \\    FILE *yum_f = fopen(yum_path, "rb");

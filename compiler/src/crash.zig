@@ -57,9 +57,16 @@ pub const Filter = struct {
     excerpt: u8 = 0,
     last: []const u8 = "",
     crashed: bool = false,
+    /// For the crash report (`save`): what stopped the program, and where.
+    message: []const u8 = "",
+    frames: std.ArrayList([]const u8) = .empty,
+    /// The last lines of stderr as the program wrote them.
+    raw: std.ArrayList([]const u8) = .empty,
 
     /// One whole line of the program's stderr (without its line break).
     pub fn feed(f: *Filter, line: []const u8) void {
+        if (f.raw.items.len >= 60) _ = f.raw.orderedRemove(0);
+        u.append([]const u8, &f.raw, u.dupe(line));
         const frame = std.mem.indexOf(u8, line, ": 0x") != null and std.mem.indexOf(u8, line, " in ") != null;
         if (u.eql(u.trim(line), "aborting due to recursive panic")) return; // noise from the Zig runtime
         if (!frame) {
@@ -70,12 +77,14 @@ pub const Filter = struct {
             if (std.mem.indexOf(u8, line, " panic: ")) |at| if (u.startsWith(line, "thread ")) {
                 f.crashed = true;
                 f.last = "";
+                if (f.message.len == 0) f.message = u.dupe(line[at + " panic: ".len ..]);
                 u.putf(&f.out, "{s} {s}\n", .{ u.red("the program stopped:"), line[at + " panic: ".len ..] });
                 return;
             };
             if (u.startsWith(line, "error: ")) {
                 f.crashed = true;
                 f.last = "";
+                if (f.message.len == 0) f.message = u.dupe(line);
             }
             u.putf(&f.out, "{s}\n", .{line});
             return;
@@ -95,6 +104,19 @@ pub const Filter = struct {
         if (u.eql(shown, f.last)) return;
         f.last = shown;
         u.putf(&f.out, "{s}\n", .{shown});
+        if (f.crashed and f.frames.items.len < 8)
+            u.append([]const u8, &f.frames, if (yum_line == 0) u.fmt("? {s}", .{name}) else u.fmt("{s} {s}", .{ f.where(yum_line), name }));
+    }
+
+    /// The crash as a report for `yumc fix` (fix.zig reads it back).
+    pub fn report(f: *Filter, target: []const u8, program: []const u8, generated: []const u8) []const u8 {
+        var s: u.Str = .empty;
+        u.putf(&s, "yumc crash report\ntime: {d}\ntarget: {s}\nprogram: {s}\ngen: {s}\nmessage: {s}\n", .{ nowSeconds(), target, program, u.hash(generated), f.message });
+        for (f.frames.items) |fr| u.putf(&s, "at: {s}\n", .{fr});
+        u.put(&s, "trace:\n");
+        for (f.raw.items) |l| u.putf(&s, "  {s}\n", .{l});
+        u.put(&s, "end\n");
+        return s.items;
     }
 
     fn where(f: *Filter, line: u32) []const u8 {
@@ -150,10 +172,30 @@ pub fn run(cmd: []const u8, generated_path: []const u8, main_path: []const u8) !
         sink.writeStreamingAll(u.io, filter.take()) catch {};
     }
     const term = try child.wait(u.io);
-    return switch (term) {
+    const ok = switch (term) {
         .exited => |code| code == 0,
         else => false,
     };
+    if (!ok and filter.crashed) {
+        if (save(filter.report("zig", cmd, text))) |p| u.print("{s} saved in {s}: `yumc fix` asks the AI to fix it\n", .{ u.cyan("yumc:"), p });
+    }
+    return ok;
+}
+
+/// Where crash reports are kept until `yumc fix` deals with them.
+pub const errors_dir = ".yumc-errors";
+
+pub fn nowSeconds() i64 {
+    const ns = std.Io.Timestamp.now(u.io, .real).nanoseconds;
+    return @intCast(@divTrunc(ns, std.time.ns_per_s));
+}
+
+/// Write a report into `errors_dir`; its path, or null if it can't be written.
+pub fn save(text: []const u8) ?[]const u8 {
+    const ns = std.Io.Timestamp.now(u.io, .real).nanoseconds;
+    const path = u.fmt("{s}/crash-{d}-{d}.txt", .{ errors_dir, @divTrunc(ns, std.time.ns_per_s), @mod(ns, std.time.ns_per_s) });
+    u.writeFile(path, text) catch return null;
+    return path;
 }
 
 test "a panic trace is shown as Yum lines" {

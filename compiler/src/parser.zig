@@ -4,6 +4,7 @@
 const std = @import("std");
 const u = @import("util.zig");
 const ast = @import("ast.zig");
+const members = @import("members.zig");
 
 const Parser = struct {
     lines: [][]const u8,
@@ -144,7 +145,8 @@ fn classFieldLines(code: []const []const u8) []bool {
             if (s.len == 0) continue;
             if (depth == 1) {
                 // a type or a class starting here: this class was never closed (parseClass says so)
-                if (s[0] != '}' and s[s.len - 1] != '{' and topLevelStart(s, false) != null) {
+                // (`priv int secret` and `priv LIMIT :: 3` are members of the class)
+                if (s[0] != '}' and s[s.len - 1] != '{' and topLevelStart(dropPriv(s), false) != null) {
                     li -= 1;
                     break;
                 }
@@ -243,6 +245,129 @@ pub fn explicitOpen(line: []const u8) ?usize {
     if (!u.startsWithWord(t, "explicit") or t[t.len - 1] != '{') return null;
     const kw = std.mem.indexOf(u8, line, "explicit").?;
     return if (std.mem.indexOfScalarPos(u8, line, kw, '{')) |b| b + 1 else null;
+}
+
+/// The code of a line with its `'single quoted'` strings written as "double
+/// quoted" ones, and the quote a string is still open with at the end of the
+/// line (0 if none). A `'` opens a string only where a value can start (not
+/// in `don't`); `//` comments and prose after `|` are copied as they are.
+fn quoteLine(line: []const u8) struct { text: []const u8, open: u8 } {
+    var out: u.Str = .empty;
+    var quote: u8 = 0;
+    var k: usize = 0;
+    while (k < line.len) : (k += 1) {
+        const ch = line[k];
+        switch (quote) {
+            0 => {
+                if ((ch == '/' and k + 1 < line.len and line[k + 1] == '/' and (k == 0 or line[k - 1] == ' ' or line[k - 1] == '\t')) or ch == '|') {
+                    u.put(&out, line[k..]);
+                    break;
+                }
+                if (ch == '"') {
+                    quote = '"';
+                } else if (ch == '\'' and (k == 0 or !u.isIdentChar(line[k - 1]))) {
+                    quote = '\'';
+                    u.put(&out, "\"");
+                    continue;
+                }
+                u.put(&out, line[k .. k + 1]);
+            },
+            '"' => {
+                if (ch == '\\' and k + 1 < line.len) {
+                    u.put(&out, line[k .. k + 2]);
+                    k += 1;
+                    continue;
+                }
+                if (ch == '"') quote = 0;
+                u.put(&out, line[k .. k + 1]);
+            },
+            else => {
+                if (ch == '\\' and k + 1 < line.len) {
+                    // `\'` is a plain `'` in a "string"
+                    u.put(&out, if (line[k + 1] == '\'') "'" else line[k .. k + 2]);
+                    k += 1;
+                } else if (ch == '"') {
+                    u.put(&out, "\\\"");
+                } else if (ch == '\'') {
+                    quote = 0;
+                    u.put(&out, "\"");
+                } else u.put(&out, line[k .. k + 1]);
+            },
+        }
+    }
+    return .{ .text = out.items, .open = quote };
+}
+
+/// Strings in code, before anything else reads it: `'text'` is "text", and
+/// a string left open at the end of a line goes on over the next lines (each
+/// line break is a `\n` in it). The lines it takes are joined onto its first
+/// line and left empty, so line numbers stay right. Prose, attributes and
+/// `explicit` code are left alone.
+fn normalizeStrings(lines: []const []const u8) [][]const u8 {
+    const out = u.gpa.alloc([]const u8, lines.len) catch u.oom();
+    var prose_depth: usize = 0;
+    var li: usize = 0;
+    while (li < lines.len) : (li += 1) {
+        const line = lines[li];
+        out[li] = line;
+        const t = u.trim(line);
+        if (explicitOpen(line)) |open| {
+            const end = explicitEnd(lines, li, open) orelse RawEnd{ .line = lines.len - 1, .pos = 0 };
+            while (li <= end.line) : (li += 1) out[li] = lines[li];
+            li -= 1;
+            continue;
+        }
+        if (prose_depth > 0) {
+            if (u.eql(t, "}") or u.eql(t, "};")) {
+                prose_depth -= 1;
+            } else if (t.len > 0 and t[t.len - 1] == '{') prose_depth += 1;
+            continue;
+        }
+        if (t.len == 0 or t[0] == '~' or t[0] == '@' or isHintLine(t)) continue;
+        if (t[0] == '|') {
+            const rest = u.trim(t[1..]);
+            if (u.eql(rest, "{")) {
+                prose_depth = 1;
+            } else if (opensLongProse(rest)) {
+                var depth = balanceOf(rest).paren;
+                while (depth > 0 and li + 1 < lines.len) {
+                    li += 1;
+                    out[li] = lines[li];
+                    depth += balanceOf(u.trim(stripComment(lines[li]))).paren;
+                }
+            }
+            continue;
+        }
+        const first = li;
+        var q = quoteLine(line);
+        if (q.open != 0) {
+            // a string over several lines: up to the line that closes it (none: left as it is)
+            var acc: []const u8 = line;
+            var j = li + 1;
+            while (j < lines.len) : (j += 1) {
+                acc = u.fmt("{s}\\n{s}", .{ acc, lines[j] });
+                const qq = quoteLine(acc);
+                if (qq.open == 0) {
+                    q = qq;
+                    for (lines[li + 1 .. j + 1], li + 1..) |_, k| out[k] = "";
+                    li = j;
+                    break;
+                }
+            }
+        }
+        out[first] = q.text;
+    }
+    return out;
+}
+
+/// The code of these lines as the parser reads it, for showing to the AI:
+/// no `//` or `/* */` comments (they are never sent to it), strings as
+/// "double quoted" ones. Line numbers stay the same: a string over several
+/// lines is on its first line, as `\n`, and the lines it took are empty.
+pub fn codeView(lines: []const []const u8) [][]const u8 {
+    const out = normalizeStrings(blankBlockComments(lines));
+    for (out) |*l| l.* = u.trimRight(stripComment(l.*));
+    return out;
 }
 
 /// Replace `/* ... */` comments with spaces, so the parser never sees them.
@@ -550,7 +675,8 @@ pub fn parse(path: []const u8, source: []const u8, diags: *ast.Diags) ast.File {
 /// Parse one file of a project whose lines are numbered from `base + 1`.
 pub fn parseAt(path: []const u8, source: []const u8, base: u32, diags: *ast.Diags) ast.File {
     const all_lines = u.splitLines(source);
-    var p: Parser = .{ .lines = all_lines, .code = joinStatements(blankBlockComments(all_lines), diags, base), .diags = diags, .base = base };
+    ast.records = .empty;
+    var p: Parser = .{ .lines = all_lines, .code = joinStatements(normalizeStrings(blankBlockComments(all_lines)), diags, base), .diags = diags, .base = base };
     var imports: std.ArrayList(ast.Import) = .empty;
     var fns: std.ArrayList(ast.Fn) = .empty;
     var lets: std.ArrayList(ast.Let) = .empty;
@@ -616,7 +742,7 @@ pub fn parseAt(path: []const u8, source: []const u8, base: u32, diags: *ast.Diag
             continue;
         }
         if (isClassHead(t)) {
-            if (parseClass(&p, t, col, &fns)) |td| u.append(ast.TypeDecl, &types, td);
+            if (parseClass(&p, t, col, &fns, &consts)) |td| u.append(ast.TypeDecl, &types, td);
             continue;
         }
         if (t[0] == '~') {
@@ -658,6 +784,12 @@ pub fn parseAt(path: []const u8, source: []const u8, base: u32, diags: *ast.Diag
     }
 
     if (priv_from) |m| markPriv(fns.items[m[0]..], lets.items[m[1]..], types.items[m[2]..], consts.items[m[3]..]);
+
+    // inside a method, `hp` is `self.hp` and `LIMIT` the class's constant (members.zig)
+    // the records the code made (`{ 23, name: "x" }`) are types of this file
+    for (ast.records.items) |r| u.append(ast.TypeDecl, &types, r);
+    ast.records = .empty;
+    members.desugar(fns.items, types.items, consts.items, diags);
 
     return .{
         .path = path,
@@ -734,22 +866,11 @@ fn parseFn(p: *Parser, t: []const u8, col: u32) ?ast.Fn {
         var parts: std.ArrayList([]const u8) = .empty;
         splitItems(inner, &parts);
         for (parts.items) |ps| {
-            if (std.mem.indexOfScalar(u8, ps, ':') != null) {
-                p.diags.err("E001", line, col, u.fmt("bad parameter `{s}`: the type comes first, as in `int count`", .{ps}));
-                continue;
+            const prm = parseParam(p, ps, line, col) orelse continue;
+            if (prm.default == null and params.items.len > 0 and params.items[params.items.len - 1].default != null) {
+                p.diags.err("E001", line, col, u.fmt("parameter `{s}` has no default, but one before it does: the parameters with defaults go last, so a call can leave them out", .{prm.name}));
             }
-            const nt = splitTypeName(ps) orelse {
-                p.diags.err("E001", line, col, u.fmt("bad parameter `{s}`: expected `Type name`, or just `name` to take the type from the calls", .{ps}));
-                continue;
-            };
-            const untyped = nt.ty == null or u.eql(nt.ty.?, "?");
-            u.append(ast.Param, &params, .{
-                .name = nt.name,
-                .ty = if (untyped) "?" else nt.ty.?,
-                .inferred = untyped,
-                .line = line,
-                .col = col,
-            });
+            u.append(ast.Param, &params, prm);
         }
     }
     const nt = splitTypeName(sig);
@@ -769,6 +890,56 @@ fn parseFn(p: *Parser, t: []const u8, col: u32) ?ast.Fn {
         .line = line,
         .col = col,
         .end_line = p.base + @as(u32, @intCast(p.i)),
+    };
+}
+
+/// One parameter of a function:
+///   `int x`        the function's own copy, which it may change
+///   `int x::`      a constant: the function can't change it
+///   `int x := 2`   may change, and a call may leave it out (then it is 2)
+///   `int x :: 2`   a constant, and a call may leave it out
+/// Without a type (`x`, `x::`, `x := 2`) the type comes from the default,
+/// or else from the calls.
+fn parseParam(p: *Parser, text: []const u8, line: u32, col: u32) ?ast.Param {
+    var s = u.trim(text);
+    var is_const = false;
+    var default: ?ast.Expr = null;
+    if (findTop(s, "::")) |at| {
+        is_const = true;
+        const v = u.trim(s[at + 2 ..]);
+        if (v.len > 0) default = parseWholeExpr(p, v, line, col) orelse return null;
+        s = u.trimRight(s[0..at]);
+    } else if (findTop(s, ":=")) |at| {
+        const v = u.trim(s[at + 2 ..]);
+        if (v.len == 0) {
+            p.diags.err("E001", line, col, u.fmt("bad parameter `{s}`: a value goes after `:=`, as in `{s} 2` (or drop the `:=`)", .{ text, text }));
+            return null;
+        }
+        default = parseWholeExpr(p, v, line, col) orelse return null;
+        s = u.trimRight(s[0..at]);
+    } else if (findAssign(s)) |eq| {
+        const name = u.trim(s[0..eq]);
+        const v = u.trim(s[eq + 1 ..]);
+        p.diags.err("E001", line, col, u.fmt("bad parameter `{s}`: a default is written `{s} := {s}` (may change) or `{s} :: {s}` (constant)", .{ text, name, v, name, v }));
+        return null;
+    }
+    if (std.mem.indexOfScalar(u8, s, ':') != null) {
+        p.diags.err("E001", line, col, u.fmt("bad parameter `{s}`: the type comes first, as in `int count`", .{text}));
+        return null;
+    }
+    const nt = splitTypeName(s) orelse {
+        p.diags.err("E001", line, col, u.fmt("bad parameter `{s}`: expected `Type name`, or just `name` to take the type from the calls", .{text}));
+        return null;
+    };
+    const untyped = nt.ty == null or u.eql(nt.ty.?, "?");
+    return .{
+        .name = nt.name,
+        .ty = if (untyped) "?" else nt.ty.?,
+        .inferred = untyped,
+        .line = line,
+        .col = col,
+        .is_const = is_const,
+        .default = default,
     };
 }
 
@@ -870,11 +1041,18 @@ const Tail = enum { none, else_or_unless, unless };
 /// Parse statements until the matching `}` line, which is consumed.
 fn parseBlock(p: *Parser, open_line: u32, what: []const u8, tail: Tail) []ast.Stmt {
     var list: std.ArrayList(ast.Stmt) = .empty;
+    // an `@` line right above code takes that code (ast.Intent.this_end): where it is in `list`
+    var this_at: ?usize = null;
+    defer if (this_at) |k| takeThis(p, &list, k);
     while (p.i < p.lines.len) {
         const raw = p.code[p.i];
         const t = u.trim(stripComment(raw));
         const col = firstCol(raw);
         const line = p.lineNo();
+        if (this_at) |k| if (u.trim(p.lines[p.i]).len == 0 or endsThis(t)) {
+            takeThis(p, &list, k);
+            this_at = null;
+        };
         if (t.len == 0) {
             p.i += 1;
             continue;
@@ -979,7 +1157,11 @@ fn parseBlock(p: *Parser, open_line: u32, what: []const u8, tail: Tail) []ast.St
 
         if (t[0] == '@') {
             p.i += 1;
-            if (parseFill(p, t, line, col)) |f| u.append(ast.Stmt, &list, .{ .intent = f });
+            if (parseFill(p, t, line, col)) |f| {
+                u.append(ast.Stmt, &list, .{ .intent = f });
+                // code on the very next line is what it is about
+                if (p.i < p.lines.len and u.trim(p.lines[p.i]).len > 0 and !endsThis(u.trim(stripComment(p.code[p.i])))) this_at = list.items.len - 1;
+            }
             continue;
         }
 
@@ -1128,6 +1310,16 @@ fn parseSimple(p: *Parser, t: []const u8, line: u32, col: u32) ?ast.Stmt {
         }
         return .{ .assign = .{ .target = target, .op = if (s[s.len - 1] == '+') "+=" else "-=", .value = .{ .kind = .int, .text = "1" }, .line = line, .col = col } };
     }
+    // `_ = value`, `_ := value` and `_ :: value` all discard the value
+    for ([_][]const u8{ ":=", "::" }) |op| if (findTop(s, op)) |at| if (u.eql(u.trim(s[0..at]), "_")) {
+        const vtext = u.trim(s[at + 2 ..]);
+        if (vtext.len == 0) {
+            p.diags.err("E001", line, col, u.fmt("expected a value after `_ {s}`", .{op}));
+            return null;
+        }
+        const value = parseWholeExpr(p, vtext, line, col + @as(u32, @intCast(at + 2))) orelse return null;
+        return .{ .bind = .{ .name = "_", .ty = null, .value = value, .line = line, .col = col } };
+    };
     if (findTop(s, ":=")) |at| {
         const name = u.trim(s[0..at]);
         const vtext = u.trim(s[at + 2 ..]);
@@ -1172,6 +1364,11 @@ fn parseSimple(p: *Parser, t: []const u8, line: u32, col: u32) ?ast.Stmt {
             const value = parseWholeExpr(p, vtext, line, vcol) orelse return null;
             return .{ .bind = .{ .name = nt.name, .ty = ty, .value = value, .line = line, .col = col } };
         };
+        // `str = value`: a type where the name goes
+        if (plain and isBuiltinType(lhs)) {
+            p.diags.err("E001", line, col, u.fmt("`{s}` is a type, not a variable: to declare a local write `{s} name = {s};`, or assign to one with `name = {s};`", .{ lhs, lhs, vtext, vtext }));
+            return null;
+        }
         const target = parseWholeExpr(p, lhs, line, col) orelse return null;
         if (target.kind != .ident and target.kind != .field and target.kind != .index) {
             p.diags.err("E001", line, col, u.fmt("can't assign to `{s}`", .{lhs}));
@@ -1180,11 +1377,14 @@ fn parseSimple(p: *Parser, t: []const u8, line: u32, col: u32) ?ast.Stmt {
         const value = parseWholeExpr(p, vtext, line, vcol) orelse return null;
         return .{ .assign = .{ .target = target, .op = op, .value = value, .line = line, .col = col } };
     }
+    // `Type name;`: a local that starts at the type's zero value
+    if (!u.isIdent(s)) if (splitTypeName(s)) |nt| if (nt.ty) |ty| if (!u.eql(nt.name, "_") and !u.eql(ty, "?")) {
+        return .{ .bind = .{ .name = nt.name, .ty = ty, .value = .{ .kind = .null_lit, .text = "" }, .line = line, .col = col, .zero = true } };
+    };
     const e = parseWholeExpr(p, s, line, col) orelse return null;
     if (e.kind == .call) return .{ .call = e.call.?.* };
-    // a value alone on a line does nothing: it is returned with `<-`
-    p.diags.err("E012", line, col, u.fmt("`{s}` alone on a line does nothing: return it with `<- {s};`, or discard it with `_ = {s};`", .{ e.text, e.text, e.text }));
-    return null;
+    // a value alone on a line: on the last line of a function it is returned (the checker sees where it is)
+    return .{ .ret = .{ .value = e, .line = line, .col = col, .implicit = true } };
 }
 
 /// The hint for `break`, `continue` and `return` alone on a line, which are
@@ -1215,6 +1415,24 @@ fn parseHint(p: *Parser, t: []const u8, line: u32, col: u32) ?ast.Hint {
         return null;
     }
     return .{ .text = text, .line = line, .col = col, .text_col = col + 3 };
+}
+
+/// A line that ends the code an `@` line takes: the end of the block, or a
+/// line for the AI or a mood.
+fn endsThis(t: []const u8) bool {
+    return t.len > 0 and (t[0] == '}' or t[0] == '~' or t[0] == '|' or t[0] == '@' or isHintLine(t));
+}
+
+/// The statements after the `@` line at `list[k]` become what it takes.
+fn takeThis(p: *Parser, list: *std.ArrayList(ast.Stmt), k: usize) void {
+    if (list.items.len <= k + 1) return;
+    var it = &list.items[k].intent;
+    it.children = u.gpa.dupe(ast.Stmt, list.items[k + 1 ..]) catch u.oom();
+    list.shrinkRetainingCapacity(k + 1);
+    // the last line with something on it, before where the parser is now
+    var last = if (p.i > 0) p.i - 1 else 0;
+    while (last > 0 and u.trim(p.lines[last]).len == 0) last -= 1;
+    it.this_end = p.base + @as(u32, @intCast(last)) + 1;
 }
 
 /// `@ text` (or `@ (` ... `)` over several lines): prose the AI writes as Yum
@@ -1495,8 +1713,68 @@ const ExprParser = struct {
         &.{ "*", "/", "%" },
     };
 
+    /// A value, or values written next to each other, which are joined into
+    /// one string: `name " has " hp " hp"` is `name + " has " + str(hp) + " hp"`.
     fn expr(e: *ExprParser) ?ast.Expr {
-        return e.binary(0);
+        const start = e.pos;
+        const first = e.binary(0) orelse return null;
+        const after_first = e.pos;
+        var parts: std.ArrayList(ast.Expr) = .empty;
+        u.append(ast.Expr, &parts, first);
+        while (true) {
+            const save = e.pos;
+            e.skipSpace();
+            if (e.pos >= e.s.len or !startsJoined(e.s[e.pos..])) {
+                e.pos = save;
+                break;
+            }
+            const failed = e.failed;
+            const code = e.failed_code;
+            const part = e.binary(0) orelse {
+                e.pos = save;
+                e.failed = failed;
+                e.failed_code = code;
+                break;
+            };
+            u.append(ast.Expr, &parts, part);
+        }
+        if (parts.items.len == 1) {
+            e.pos = after_first;
+            return first;
+        }
+        var acc = asText(parts.items[0]);
+        for (parts.items[1..]) |part| {
+            const l = u.gpa.create(ast.Expr) catch u.oom();
+            l.* = acc;
+            const r = u.gpa.create(ast.Expr) catch u.oom();
+            r.* = asText(part);
+            acc = .{ .kind = .binary, .op = "+", .lhs = l, .rhs = r, .text = u.fmt("{s} + {s}", .{ l.text, r.text }) };
+        }
+        // messages and the AI see it as it was written
+        acc.text = u.trim(e.s[start..e.pos]);
+        acc.grouped = true;
+        return acc;
+    }
+
+    /// Could a joined value start here? (Not a word that goes on a line after a value.)
+    fn startsJoined(rest: []const u8) bool {
+        const ch = rest[0];
+        if (ch == '"' or ch == '(' or std.ascii.isDigit(ch)) return true;
+        if (!u.isIdentStart(ch)) return false;
+        for ([_][]const u8{ "and", "or", "orelse", "in", "else", "unless", "given", "not" }) |w| {
+            if (u.startsWithWord(rest, w)) return false;
+        }
+        return true;
+    }
+
+    /// A part of a joined string, as text: a string as it is, anything else through `str(...)`.
+    fn asText(v: ast.Expr) ast.Expr {
+        if (v.kind == .string) return v;
+        const args = u.gpa.alloc(ast.Expr, 1) catch u.oom();
+        args[0] = v;
+        const call = u.gpa.create(ast.Call) catch u.oom();
+        call.* = .{ .name = "str", .args = args, .line = 0, .col = 0 };
+        return .{ .kind = .call, .text = u.fmt("str({s})", .{v.text}), .call = call };
     }
 
     fn matchOp(e: *ExprParser, level: usize) ?[]const u8 {
@@ -1665,6 +1943,12 @@ const ExprParser = struct {
             }
             if (e.s[e.pos] == ',') {
                 e.pos += 1;
+                // a trailing comma: `f(a, b,)`
+                e.skipSpace();
+                if (e.pos < e.s.len and e.s[e.pos] == ')') {
+                    e.pos += 1;
+                    return args.items;
+                }
                 continue;
             }
             if (e.s[e.pos] == ')') {
@@ -1674,6 +1958,45 @@ const ExprParser = struct {
             _ = e.fail("expected `,` or `)` in call");
             return null;
         }
+    }
+
+    /// `{ 23, name: "x" }` starting at `{`: values by place and by name, in
+    /// any mix. Its type is a new struct (TypeDecl.anon).
+    fn record(e: *ExprParser, start: usize) ?ast.Expr {
+        e.pos += 1;
+        var fields: std.ArrayList(ast.FieldInit) = .empty;
+        var decl: std.ArrayList(ast.Field) = .empty;
+        while (true) {
+            e.skipSpace();
+            if (e.pos >= e.s.len) return e.fail("missing `}` in `{ ... }`");
+            if (e.s[e.pos] == '}') {
+                e.pos += 1;
+                break;
+            }
+            const fstart = e.pos;
+            while (e.pos < e.s.len and u.isIdentChar(e.s[e.pos])) e.pos += 1;
+            var fname = e.s[fstart..e.pos];
+            e.skipSpace();
+            const named = fname.len > 0 and u.isIdentStart(fname[0]) and e.pos < e.s.len and e.s[e.pos] == ':' and
+                !(e.pos + 1 < e.s.len and e.s[e.pos + 1] == ':');
+            if (named) {
+                e.pos += 1;
+                for (decl.items) |d| if (u.eql(d.name, fname)) return e.fail(u.fmt("field `{s}` is given twice", .{fname}));
+            } else {
+                e.pos = fstart;
+                fname = u.fmt("_{d}", .{fields.items.len});
+            }
+            const v = e.expr() orelse return null;
+            u.append(ast.FieldInit, &fields, .{ .name = fname, .value = v });
+            u.append(ast.Field, &decl, .{ .name = fname, .line = e.line, .col = e.col + @as(u32, @intCast(fstart)) });
+            e.skipSpace();
+            if (e.pos < e.s.len and e.s[e.pos] == ',') e.pos += 1;
+        }
+        if (fields.items.len == 0) return e.fail("a record `{ ... }` needs at least one value");
+        ast.record_count += 1;
+        const name = u.fmt("Record{d}", .{ast.record_count});
+        u.append(ast.TypeDecl, &ast.records, .{ .kind = .@"struct", .name = name, .fields = decl.items, .line = e.line, .col = e.col + @as(u32, @intCast(start)), .anon = true });
+        return .{ .kind = .struct_lit, .text = e.s[start..e.pos], .op = name, .fields = fields.items };
     }
 
     /// `Name{ a: 1, b: 2 }` starting at `{`.
@@ -1687,13 +2010,21 @@ const ExprParser = struct {
                 e.pos += 1;
                 break;
             }
+            // `field: value`, or a value alone: the field in that place (`Hello{ "hi" }`)
             const fstart = e.pos;
             while (e.pos < e.s.len and u.isIdentChar(e.s[e.pos])) e.pos += 1;
-            const fname = e.s[fstart..e.pos];
-            if (fname.len == 0) return e.fail(u.fmt("expected `field: value` in `{s}{{ ... }}`", .{name}));
+            var fname = e.s[fstart..e.pos];
             e.skipSpace();
-            if (e.pos >= e.s.len or e.s[e.pos] != ':') return e.fail(u.fmt("expected `:` after `{s}`", .{fname}));
-            e.pos += 1;
+            const named = fname.len > 0 and u.isIdentStart(fname[0]) and e.pos < e.s.len and e.s[e.pos] == ':' and
+                !(e.pos + 1 < e.s.len and e.s[e.pos + 1] == ':');
+            if (named) {
+                e.pos += 1;
+            } else {
+                e.pos = fstart;
+                fname = "";
+            }
+            if (fields.items.len > 0 and (fields.items[0].name.len == 0) != (fname.len == 0))
+                return e.fail(u.fmt("`{s}{{ ... }}` gives some fields by name and some by place; do one or the other", .{name}));
             const v = e.expr() orelse return null;
             u.append(ast.FieldInit, &fields, .{ .name = fname, .value = v });
             e.skipSpace();
@@ -1707,6 +2038,8 @@ const ExprParser = struct {
         if (e.pos >= e.s.len) return e.fail("expected a value");
         const start = e.pos;
         const ch = e.s[e.pos];
+        // `{ 23, name: "x" }`: a record, a struct without a name
+        if (ch == '{') return e.record(start);
         if (ch == '[') {
             e.pos += 1;
             var items: std.ArrayList(ast.Expr) = .empty;
@@ -2132,6 +2465,22 @@ fn findTop(s: []const u8, needle: []const u8) ?usize {
     return null;
 }
 
+/// `str first, last` on one line of a struct or class: a field written
+/// without a type has the type of the field before it.
+fn carryTypes(parts: [][]const u8) void {
+    var ty: ?[]const u8 = null;
+    for (parts) |*it| {
+        var head = it.*;
+        if (findBar(head)) |bar| head = u.trim(head[0..bar]);
+        if (findAssign(head)) |eq| head = u.trim(head[0..eq]);
+        if (u.isIdent(head)) {
+            if (ty) |t| it.* = u.fmt("{s} {s}", .{ t, it.* });
+            continue;
+        }
+        if (splitTypeName(head)) |nt| ty = nt.ty;
+    }
+}
+
 /// Split one line of a type body into items at top-level commas.
 fn splitItems(s: []const u8, out: *std.ArrayList([]const u8)) void {
     var rest = s;
@@ -2178,6 +2527,7 @@ fn parseTypeDecl(p: *Parser, t: []const u8, col: u32) ?ast.TypeDecl {
         const part = if (close) |c| body[0..c] else body;
         var parts: std.ArrayList([]const u8) = .empty;
         splitItems(part, &parts);
+        if (kind == .@"struct") carryTypes(parts.items);
         const item_col = if (p.lineNo() == line) col else firstCol(p.code[p.i]);
         for (parts.items) |it| u.append(Item, &items, .{ .line = p.lineNo(), .col = item_col, .text = it });
         p.i += 1;
@@ -2247,7 +2597,7 @@ fn parseField(p: *Parser, kind: ast.TypeKind, item: []const u8, line: u32, col: 
 /// object as its first parameter, `self`, and becomes the function
 /// `Name_method` in `fns`. There is no constructor: an object is made with
 /// `Name{ field: value }`, like a struct.
-fn parseClass(p: *Parser, t: []const u8, col: u32, fns: *std.ArrayList(ast.Fn)) ?ast.TypeDecl {
+fn parseClass(p: *Parser, t: []const u8, col: u32, fns: *std.ArrayList(ast.Fn), consts: *std.ArrayList(ast.Const)) ?ast.TypeDecl {
     const line = p.lineNo();
     var s = u.trim(t["class".len..]);
     var n: usize = 0;
@@ -2266,6 +2616,7 @@ fn parseClass(p: *Parser, t: []const u8, col: u32, fns: *std.ArrayList(ast.Fn)) 
     const head_rest = u.trim(s[1..]);
     const one_line = findTopChar(head_rest, '}');
     splitItems(if (one_line) |c| head_rest[0..c] else head_rest, &parts);
+    carryTypes(parts.items);
     for (parts.items) |it| if (parseField(p, .class, it, line, col)) |f| u.append(ast.Field, &fields, f);
     p.i += 1;
     if (one_line == null) while (true) {
@@ -2285,8 +2636,21 @@ fn parseClass(p: *Parser, t: []const u8, col: u32, fns: *std.ArrayList(ast.Fn)) 
             p.closedAt(line, what, p.lineNo() - 1);
             break;
         }
-        if (b[b.len - 1] == '{') {
-            const starts = topLevelStart(b, false);
+        // `priv` before a member: only the class's own methods may use it. A
+        // `priv` line at the class's own column comes after the class.
+        const is_priv = u.startsWithWord(b, "priv");
+        if (is_priv and bcol <= col) {
+            p.unclosed(line, what, .{ .line = p.lineNo(), .col = bcol, .kind = topLevelStart(b, false) orelse "a `priv` declaration" });
+            break;
+        }
+        const m = dropPriv(b);
+        if (is_priv and m.len == 0) {
+            p.err(bcol, "`priv` goes before a field, constant or method, as in `priv int secret`");
+            p.i += 1;
+            continue;
+        }
+        if (m[m.len - 1] == '{') {
+            const starts = topLevelStart(m, false);
             // a method is indented inside the class: a function at the class's own column comes after it
             if (starts != null and (!u.eql(starts.?, "a function") or bcol <= col)) {
                 p.unclosed(line, what, .{ .line = p.lineNo(), .col = bcol, .kind = starts.? });
@@ -2294,12 +2658,13 @@ fn parseClass(p: *Parser, t: []const u8, col: u32, fns: *std.ArrayList(ast.Fn)) 
             }
             // a method
             const mline = p.lineNo();
-            var f = parseFn(p, b, bcol) orelse continue;
+            var f = parseFn(p, m, bcol) orelse continue;
+            f.is_priv = is_priv;
             for (f.params) |prm| if (u.eql(prm.name, "self")) {
                 p.diags.err("E007", mline, bcol, u.fmt("`self` is always the first parameter of a method (the `{s}` it is called on); leave it out", .{name}));
             };
             const params = u.gpa.alloc(ast.Param, f.params.len + 1) catch u.oom();
-            params[0] = .{ .name = "self", .ty = name, .line = mline, .col = bcol };
+            params[0] = .{ .name = "self", .ty = name, .line = mline, .col = bcol, .is_const = true };
             @memcpy(params[1..], f.params);
             f.params = params;
             f.method = f.name;
@@ -2307,13 +2672,33 @@ fn parseClass(p: *Parser, t: []const u8, col: u32, fns: *std.ArrayList(ast.Fn)) 
             u.append(ast.Fn, fns, f);
             continue;
         }
-        if (topLevelStart(b, false)) |starts| {
+        if (topLevelStart(m, false)) |starts| {
             p.unclosed(line, what, .{ .line = p.lineNo(), .col = bcol, .kind = starts });
             break;
         }
+        // `LIMIT :: 3`, `int LIMIT :: 3`: a constant of the class, shared by
+        // all its objects. It becomes the constant `Name_LIMIT`.
+        const head = if (findBar(m)) |bar| m[0..bar] else m;
+        if (findTop(head, "::")) |at| {
+            if (parseConst(p, m, bcol, at)) |k| {
+                var kc = k;
+                kc.member = k.name;
+                kc.name = u.fmt("{s}_{s}", .{ name, k.name });
+                kc.owner = name;
+                kc.is_priv = is_priv;
+                u.append(ast.Const, consts, kc);
+            }
+            p.i += 1;
+            continue;
+        }
         parts = .empty;
-        splitItems(b, &parts);
-        for (parts.items) |it| if (parseField(p, .class, it, p.lineNo(), bcol)) |f| u.append(ast.Field, &fields, f);
+        splitItems(m, &parts);
+        carryTypes(parts.items);
+        for (parts.items) |it| if (parseField(p, .class, it, p.lineNo(), bcol)) |f| {
+            var fp = f;
+            fp.is_priv = is_priv;
+            u.append(ast.Field, &fields, fp);
+        };
         p.i += 1;
     };
     return .{ .kind = .class, .name = name, .fields = fields.items, .line = line, .col = col };
@@ -2453,11 +2838,25 @@ fn parseFor(p: *Parser, after: []const u8, line: u32, col: u32) ?ast.For {
     var iter_text = head;
     var iter_col = col + 4;
     var counted = true; // `for n {`
+    var index: ?[]const u8 = null;
     if (n > 0 and u.startsWithWord(after_name, "in")) {
         name = head[0..n];
         iter_text = u.trim(after_name[2..]);
         iter_col = col + @as(u32, @intCast(4 + n + 4));
         counted = false;
+    } else if (n > 0 and after_name.len > 0 and after_name[0] == ',') {
+        // `for i, item in list`: the index, then the item
+        const second = u.trim(after_name[1..]);
+        var m: usize = 0;
+        while (m < second.len and u.isIdentChar(second[m])) m += 1;
+        const after_item = u.trim(second[m..]);
+        if (m > 0 and u.startsWithWord(after_item, "in")) {
+            index = head[0..n];
+            name = second[0..m];
+            iter_text = u.trim(after_item[2..]);
+            iter_col = col + @as(u32, @intCast(head.len - iter_text.len + 4));
+            counted = false;
+        }
     }
     if (iter_text.len == 0) {
         p.diags.err("E001", line, col, bad);
@@ -2476,7 +2875,11 @@ fn parseFor(p: *Parser, after: []const u8, line: u32, col: u32) ?ast.For {
         if (end != null) iter = .{ .kind = .int, .text = "0" };
     } else iter = parseWholeExpr(p, iter_text, line, iter_col);
     const body = parseBlock(p, line, "the `for` block", .none);
-    return .{ .name = name, .iter = iter orelse return null, .range_end = end, .body = body, .line = line, .col = col };
+    if (index != null and end != null) {
+        p.diags.err("E001", line, col, u.fmt("`for {s}, {s} in` goes over a list; over a range the number itself is the index: `for {s} in ...`", .{ index.?, name, name }));
+        return null;
+    }
+    return .{ .name = name, .index = index, .iter = iter orelse return null, .range_end = end, .body = body, .line = line, .col = col };
 }
 
 /// `import NAME: PATH` (`import abc: abc.yum`, used as `abc.triangle`) or
@@ -2639,4 +3042,11 @@ test "if name := maybe" {
     try T.expectEqualStrings("to_int", first.cond.expr.call.?.name);
     // a `:=` inside a string is not a binding
     try T.expect(first.else_body.?[0].@"if".bind == null);
+}
+
+/// `int`, `str`, `u8`, ...: a type yumc knows by itself.
+fn isBuiltinType(s: []const u8) bool {
+    for ([_][]const u8{ "str", "int", "float", "bool" }) |t| if (u.eql(s, t)) return true;
+    for (ast.sized_ints) |t| if (u.eql(s, t)) return true;
+    return false;
 }
